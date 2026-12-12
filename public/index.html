@@ -19,7 +19,7 @@
 <section class="card"><h2>Son hareketler</h2><div id="activity" class="list muted">Henüz hareket yok.</div></section>
 </div></div></main>
 <script>
-let token=localStorage.getItem('dgnbt_token')||'';
+let token=localStorage.getItem('dgnbt_token')||'';let selectedSourceGroups=new Set();let routingInitialized=false;
 async function api(url,opts={}){const r=await fetch(url,{...opts,headers:{'Content-Type':'application/json','Authorization':'Bearer '+token,...opts.headers}});const d=await r.json();if(r.status===401){logout();throw Error(d.error||'Oturum gerekli')}if(!r.ok)throw Error(d.error||'İşlem başarısız');return d}
 async function login(){try{const d=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('password').value})}).then(r=>r.json());if(!d.token)throw Error(d.error||'Giriş başarısız');token=d.token;localStorage.setItem('dgnbt_token',token);show();await load()}catch(e){document.getElementById('loginErr').textContent=e.message}}
 function logout(){token='';localStorage.removeItem('dgnbt_token');document.getElementById('app').classList.add('hidden');document.getElementById('login').classList.remove('hidden')}
@@ -35,10 +35,12 @@ const groupSelect=document.getElementById('groupSelect');const previousGroupId=g
 document.getElementById('targetGroup').innerHTML='<option value="">Hedef grubu seç</option>'+d.groups.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>').join('');
 document.getElementById('targetGroup').value=d.routing?.targetGroupId||'';
 document.getElementById('autoEnabled').checked=!!d.routing?.enabled;
-document.getElementById('sourceGroups').innerHTML=d.groups.map(x=>'<label class="item" style="display:block"><input type="checkbox" class="source-check" value="'+esc(x.id)+'" style="width:auto;margin-right:8px" '+((d.routing?.sourceGroupIds||[]).includes(x.id)?'checked':'')+'>'+esc(x.name)+'</label>').join('')||'Önce grupları yenile';
+if(!routingInitialized){selectedSourceGroups=new Set(d.routing?.sourceGroupIds||[]);routingInitialized=true}
+document.getElementById('sourceGroups').innerHTML=d.groups.map(x=>'<label class="item" style="display:block;cursor:pointer"><input type="checkbox" class="source-check" value="'+esc(x.id)+'" style="width:auto;margin-right:8px" '+(selectedSourceGroups.has(x.id)?'checked':'')+' onchange="toggleSourceGroup(this)">'+esc(x.name)+'</label>').join('')||'Önce grupları yenile';
 }catch(e){document.getElementById('topStatus').textContent=e.message}}
 async function assignJob(jobId,phone){try{await api('/api/assign-job',{method:'POST',body:JSON.stringify({jobId,phone})});alert('İş atandı.');await load()}catch(e){alert(e.message)}}
-async function saveRouting(){try{const sourceGroupIds=[...document.querySelectorAll('.source-check:checked')].map(x=>x.value);await api('/api/routing',{method:'POST',body:JSON.stringify({sourceGroupIds,targetGroupId:document.getElementById('targetGroup').value,enabled:document.getElementById('autoEnabled').checked})});document.getElementById('routingResult').textContent='Otomatik aktarım ayarları kaydedildi.';await load()}catch(e){document.getElementById('routingResult').textContent=e.message}}
+function toggleSourceGroup(el){if(el.checked)selectedSourceGroups.add(el.value);else selectedSourceGroups.delete(el.value)}
+async function saveRouting(){try{const sourceGroupIds=[...selectedSourceGroups];await api('/api/routing',{method:'POST',body:JSON.stringify({sourceGroupIds,targetGroupId:document.getElementById('targetGroup').value,enabled:document.getElementById('autoEnabled').checked})});document.getElementById('routingResult').textContent='Otomatik aktarım ayarları kaydedildi.';await load()}catch(e){document.getElementById('routingResult').textContent=e.message}}
 async function toggleBot(){try{const active=document.getElementById('botToggle').textContent==='Botu başlat';await api('/api/control',{method:'POST',body:JSON.stringify({active})});await load()}catch(e){alert(e.message)}}
 async function refreshGroups(){try{await api('/api/groups/refresh',{method:'POST',body:'{}'});await load()}catch(e){alert(e.message)}}
 async function send(){try{await api('/api/send',{method:'POST',body:JSON.stringify({groupId:document.getElementById('groupSelect').value,message:document.getElementById('message').value})});document.getElementById('sendResult').textContent='İlan gönderildi.';await load()}catch(e){document.getElementById('sendResult').textContent=e.message}}
