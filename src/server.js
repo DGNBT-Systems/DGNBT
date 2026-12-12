@@ -252,7 +252,7 @@ function jidPhone(jid) {
   if (!jid || typeof jid !== 'string') return '';
   return normalizePhone(jid.split('@')[0].split(':')[0]);
 }
-async async function handleIncomingMessage(msg, sock, generation) {
+async function handleIncomingMessage(msg, sock, generation) {
   if (generation !== connectionGeneration || !msg?.message || msg.key?.fromMe) return;
   const key=msg.key || {};
   const remote=key.remoteJid || '';
