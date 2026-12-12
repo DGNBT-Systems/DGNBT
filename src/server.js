@@ -170,7 +170,20 @@ function startWhatsApp() {
     } catch(e) { console.error('message handler:',e.message); lastError='Mesaj işleme: '+e.message; }
   });
   console.log('WHATSAPP initialize: calling initialize()', { authDir, profileDir, chromium: process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium' });
-  nextClient.initialize().then(() => console.log('WHATSAPP initialize: promise resolved')).catch(e => { initializing=false; status='Bağlantı hatası'; lastError=e.message; console.error('WhatsApp initialize:',e); scheduleReconnect(e.message); });
+  nextClient.initialize().then(() => {
+    console.log('WHATSAPP initialize: promise resolved');
+    const page = nextClient.pupPage;
+    if (page) {
+      page.on('pageerror', e => console.error('WHATSAPP PAGE ERROR:', e.message));
+      page.on('console', msg => { if (msg.type() === 'error') console.error('WHATSAPP PAGE CONSOLE:', msg.text().slice(0,500)); });
+      page.on('requestfailed', req => console.error('WHATSAPP REQUEST FAILED:', req.url().slice(0,250), req.failure()?.errorText));
+      setTimeout(async () => {
+        try {
+          console.log('WHATSAPP PAGE CHECK:', JSON.stringify({url:page.url(), title:await page.title(), body:(await page.evaluate(() => document.body?.innerText || '')).slice(0,700)}));
+        } catch(e) { console.error('WHATSAPP PAGE CHECK ERROR:', e.message); }
+      }, 12000);
+    } else console.error('WHATSAPP PAGE CHECK: pupPage missing');
+  }).catch(e => { initializing=false; status='Bağlantı hatası'; lastError=e.message; console.error('WhatsApp initialize:',e); scheduleReconnect(e.message); });
 }
 app.listen(PORT, () => { console.log('DGNBT listening on', PORT); startWhatsApp(); });
 process.on('SIGTERM', async () => { shuttingDown=true; if(reconnectTimer) clearTimeout(reconnectTimer); try { if(client) await client.destroy(); } catch(e) {} process.exit(0); });
