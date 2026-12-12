@@ -124,9 +124,12 @@ function startWhatsApp() {
     }
   });
   client = nextClient;
-  nextClient.on('qr', async qr => { qrData = await QRCode.toDataURL(qr); status='QR bekleniyor'; initializing=false; });
-  nextClient.on('authenticated', () => { status='Kimlik doğrulandı'; qrData=null; });
+  nextClient.on('qr', async qr => { console.log('WHATSAPP EVENT: QR received'); try { qrData = await QRCode.toDataURL(qr); status='QR bekleniyor'; initializing=false; } catch(e) { lastError='QR oluşturulamadı: '+e.message; console.error('QR generation:',e); } });
+  nextClient.on('authenticated', () => { console.log('WHATSAPP EVENT: authenticated'); status='Kimlik doğrulandı'; qrData=null; });
+  nextClient.on('loading_screen', (percent, message) => { console.log('WHATSAPP loading:', percent, message); status='WhatsApp yükleniyor %'+percent; });
+  nextClient.on('change_state', state => { console.log('WHATSAPP state:', state); });
   nextClient.on('ready', async () => {
+    console.log('WHATSAPP EVENT: ready');
     initializing=false; reconnectAttempts=0; status='Bağlandı'; qrData=null;
     clientInfo={ phone:nextClient.info?.wid?.user || '', name:nextClient.info?.pushname || '' };
     addActivity('WhatsApp bağlantısı hazır');
@@ -137,8 +140,8 @@ function startWhatsApp() {
       save(); addActivity('WhatsApp grupları otomatik yüklendi: ' + groupChats.length);
     } catch(e) { lastError='Grup listesi alınamadı: ' + e.message; console.error('group sync:',e.message); }
   });
-  nextClient.on('auth_failure', msg => { initializing=false; status='Oturum hatası'; lastError=String(msg); addActivity('WhatsApp oturum doğrulaması başarısız; QR yeniden okutulmalı'); });
-  nextClient.on('disconnected', reason => { initializing=false; scheduleReconnect(reason); });
+  nextClient.on('auth_failure', msg => { console.error('WHATSAPP EVENT: auth_failure', msg); initializing=false; status='Oturum hatası'; lastError=String(msg); addActivity('WhatsApp oturum doğrulaması başarısız; QR yeniden okutulmalı'); });
+  nextClient.on('disconnected', reason => { console.error('WHATSAPP EVENT: disconnected', reason); initializing=false; scheduleReconnect(reason); });
   nextClient.on('message', async msg => {
     try {
       if (msg.fromMe || msg.from.endsWith('@status') || db.botActive === false) return;
@@ -166,7 +169,8 @@ function startWhatsApp() {
       save();
     } catch(e) { console.error('message handler:',e.message); lastError='Mesaj işleme: '+e.message; }
   });
-  nextClient.initialize().catch(e => { initializing=false; status='Bağlantı hatası'; lastError=e.message; console.error('WhatsApp initialize:',e); scheduleReconnect(e.message); });
+  console.log('WHATSAPP initialize: calling initialize()', { authDir, profileDir, chromium: process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium' });
+  nextClient.initialize().then(() => console.log('WHATSAPP initialize: promise resolved')).catch(e => { initializing=false; status='Bağlantı hatası'; lastError=e.message; console.error('WhatsApp initialize:',e); scheduleReconnect(e.message); });
 }
 app.listen(PORT, () => { console.log('DGNBT listening on', PORT); startWhatsApp(); });
 process.on('SIGTERM', async () => { shuttingDown=true; if(reconnectTimer) clearTimeout(reconnectTimer); try { if(client) await client.destroy(); } catch(e) {} process.exit(0); });
