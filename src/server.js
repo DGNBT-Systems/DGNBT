@@ -195,7 +195,23 @@ function addActivity(text) {
   db.activity = db.activity.slice(0,300);
   save();
 }
-function normalizePhone(raw) { return String(raw || '').replace(/\D/g,''); }
+function normalizePhone(raw) {
+  let digits=String(raw||'').replace(/\D/g,'');
+  if(digits.startsWith('00'))digits=digits.slice(2);
+  if(digits.length===11 && digits.startsWith('0'))digits='90'+digits.slice(1);
+  else if(digits.length===10)digits='90'+digits;
+  return digits;
+}
+// Canonicalize existing Turkish driver keys once, merging duplicate 05xx/90 5xx records.
+let driverKeysChanged=false;
+const normalizedDrivers={};
+for(const [oldKey,driver] of Object.entries(db.drivers||{})){
+  const key=normalizePhone(driver?.phone||oldKey);
+  if(!key)continue;
+  normalizedDrivers[key]={...(normalizedDrivers[key]||{}),...driver,phone:key};
+  if(key!==oldKey)driverKeysChanged=true;
+}
+if(driverKeysChanged){db.drivers=normalizedDrivers;save();console.log('DRIVER PHONE KEYS NORMALIZED:',Object.keys(db.drivers).length);}
 function recordDriver(phone, name, message) {
   const key = normalizePhone(phone);
   if (key.length < 10) return;
@@ -485,7 +501,7 @@ availability legacy V flow      try {
   }
   if (selected && isJobPost(body) && db.routing.targetGroupId) {
     const digest = jobFingerprint(body);
-    if (!db.jobs.some(j => j.digest === digest)) {
+    if (!db.jobs.some(j => j.digest === digest && Date.now()-new Date(j.forwardedAt||0).getTime()<6*60*60*1000)) {
       const parsed = parseJob(body) || {};
       const clean = cleanJobText(body);
       const formatted = [
