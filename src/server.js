@@ -215,11 +215,8 @@ function startWhatsApp() {
       page.on('pageerror', e => console.error('WHATSAPP PAGE ERROR:', e.message));
       page.on('console', msg => { if (msg.type() === 'error') console.error('WHATSAPP PAGE CONSOLE:', msg.text().slice(0,500)); });
       page.on('requestfailed', req => console.error('WHATSAPP REQUEST FAILED:', req.url().slice(0,250), req.failure()?.errorText));
-      setTimeout(async () => {
-        try {
-          console.log('WHATSAPP PAGE CHECK:', JSON.stringify({url:page.url(), title:await page.title(), body:(await page.evaluate(() => document.body?.innerText || '')).slice(0,700)}));
-        } catch(e) { console.error('WHATSAPP PAGE CHECK ERROR:', e.message); }
-      }, 12000);
+      // Avoid a second Puppeteer/CDP evaluation during the initial group sync.
+      // Concurrent page.evaluate calls can stall Chromium on the 1 GB instance.
     } else console.error('WHATSAPP PAGE CHECK: pupPage missing');
   }).catch(e => { initializing=false; status='Bağlantı hatası'; lastError=e.message; console.error('WhatsApp initialize:',e); scheduleReconnect(e.message); });
 }
