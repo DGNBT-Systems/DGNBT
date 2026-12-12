@@ -11,6 +11,16 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'change-this-password';
 const DATA_DIR = process.env.DATA_DIR || '/data';
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'dgnbt.json');
+// Remove only the obsolete whatsapp-web.js session; preserve active Baileys auth and DGNBT data.
+const OLD_SESSION_DIR = path.join(DATA_DIR, 'whatsapp-session');
+try {
+  if (fs.existsSync(OLD_SESSION_DIR)) {
+    fs.rmSync(OLD_SESSION_DIR, { recursive: true, force: true });
+    console.log('Obsolete WhatsApp session removed:', OLD_SESSION_DIR);
+  }
+} catch (e) {
+  console.error('Could not remove obsolete WhatsApp session:', e.message);
+}
 let db = { drivers: {}, groups: {}, jobs: [], activity: [], routing: { sourceGroupIds: [], targetGroupId: '', enabled: false }, botActive: true };
 try { if (fs.existsSync(DB_FILE)) db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch (e) { console.error('DB read:', e.message); }
 function save() { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
