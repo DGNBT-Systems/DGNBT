@@ -191,13 +191,16 @@ function startWhatsApp() {
     try {
       if (msg.fromMe || msg.from.endsWith('@status') || db.botActive === false) return;
       const isGroup = msg.from.endsWith('@g.us');
-      const contact = await msg.getContact();
-      const phone = isGroup ? (msg.author?.split('@')[0] || '') : (contact.number || msg.from.split('@')[0]);
-      const name = contact.pushname || contact.name || '';
+      // Avoid per-message Puppeteer evaluations (getContact/getChat). A burst of
+      // incoming events can otherwise block the browser CDP channel and prevent
+      // the initial group-list sync from completing.
+      const messageData = msg._data || {};
+      const phone = isGroup ? (msg.author?.split('@')[0] || '') : (msg.from?.split('@')[0] || '');
+      const name = messageData.notifyName || messageData.pushName || messageData.sender?.name || '';
       if (phone) recordDriver(phone, name, msg.body || '');
       if (!isGroup) { addActivity('Özel mesaj alındı: ' + (name || phone)); return; }
-      const chat = await msg.getChat();
-      db.groups[msg.from] = { id:msg.from, name:chat.name || 'WhatsApp grubu', participants:chat.participants?.length || 0 };
+      const groupName = db.groups[msg.from]?.name || messageData.chat?.name || 'WhatsApp grubu';
+      db.groups[msg.from] = { id:msg.from, name:groupName, participants:db.groups[msg.from]?.participants || 0 };
       const body = String(msg.body || '').trim();
       const adPattern = /(transfer|şoför|sofor|personel|iş\s*var|is\s*var|araç|arac|alım|alim|bırak|birak|güzergah|güzergâh|istanbul|ankara|antalya|bursa|izmir|sabiha|havalimanı|havaalanı|km|tl|₺|\+?90\s?5\d{2})/i;
       const selected = db.routing?.enabled && db.routing.sourceGroupIds.includes(msg.from);
@@ -208,9 +211,9 @@ function startWhatsApp() {
           await nextClient.sendMessage(db.routing.targetGroupId, body);
           db.jobs.unshift({ id:crypto.randomUUID(), digest, text:body, sourceGroupId:msg.from, sourceGroupName:chat.name || 'Grup', forwardedAt:new Date().toISOString() });
           db.jobs = db.jobs.slice(0,500);
-          addActivity('İlan hedef gruba aktarıldı: ' + (chat.name || 'Kaynak grup'));
-        } else addActivity('Tekrarlanan ilan atlandı: ' + (chat.name || 'Kaynak grup'));
-      } else addActivity('Gruptan mesaj alındı: ' + (chat.name || 'Grup'));
+          addActivity('İlan hedef gruba aktarıldı: ' + groupName);
+        } else addActivity('Tekrarlanan ilan atlandı: ' + groupName);
+      } else addActivity('Gruptan mesaj alındı: ' + groupName);
       save();
     } catch(e) { console.error('message handler:',e.message); lastError='Mesaj işleme: '+e.message; }
   });
