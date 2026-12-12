@@ -449,6 +449,13 @@ async function handleIncomingMessage(msg, sock, generation) {
 
   // Only selected source groups are treated as passenger/job-ad sources.
   const selected = db.routing?.enabled && db.routing.sourceGroupIds.includes(remote);
+  if (selected) {
+    console.log('SOURCE GROUP MESSAGE:', JSON.stringify({
+      group: groupName, groupId: remote, messageType: msg.messageTimestamp ? 'incoming' : 'unknown',
+      bodyLength: body.length, preview: body.slice(0,180), acceptedByFilter: isJobPost(body),
+      targetConfigured: Boolean(db.routing.targetGroupId)
+    }));
+  }
   if (selected && isJobPost(body) && db.routing.targetGroupId) {
     const digest = jobFingerprint(body);
     if (!db.jobs.some(j => j.digest === digest)) {
