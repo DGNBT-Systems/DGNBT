@@ -72,28 +72,42 @@ let groupSyncPromise = null;
 function syncGroups() {
   if (groupSyncPromise) return groupSyncPromise;
   groupSyncPromise = (async () => {
-    let groupChats = [];
-    // getChats() serializes every WhatsApp chat and may hang on large accounts.
-    // Read only group metadata from the already-loaded WhatsApp Web store instead.
-    const page = client.pupPage;
-    if (page && !page.isClosed()) {
-      groupChats = await page.evaluate(() => {
-        const models = window.Store?.Chat?.models || [];
-        return models.filter(chat => chat.isGroup || chat.id?._serialized?.endsWith('@g.us')).map(chat => ({
-          id: chat.id?._serialized || (chat.id?.user && chat.id?.server ? chat.id.user + '@' + chat.id.server : ''),
-          name: chat.name || chat.formattedTitle || chat.contact?.name || 'İsimsiz grup',
-          participants: chat.groupMetadata?.participants?.length || chat.groupMetadata?.participantsCount || 0
-        })).filter(chat => chat.id);
-      });
-    } else {
-      const chats = await client.getChats();
+    console.log('GROUP SYNC: started', {ready:whatsappReady, page:!!client?.pupPage, closed:client?.pupPage?.isClosed?.()});
+    const page = client?.pupPage;
+    if (!page || page.isClosed()) throw new Error('WhatsApp Web sayfası hazır değil');
+    const result = await Promise.race([
+      page.evaluate(() => {
+        const store = window.Store;
+        const chats = store?.Chat?.models || store?.Chat?.getModelsArray?.() || [];
+        return {
+          storePresent:!!store,
+          chatStorePresent:!!store?.Chat,
+          totalChats:chats.length,
+          groups:chats.filter(chat => chat.isGroup || chat.id?._serialized?.endsWith('@g.us')).map(chat => ({
+            id:chat.id?._serialized || '',
+            name:chat.name || chat.formattedTitle || chat.contact?.name || 'İsimsiz grup',
+            participants:chat.groupMetadata?.participants?.length || chat.groupMetadata?.participantsCount || 0
+          })).filter(chat => chat.id)
+        };
+      }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('WhatsApp grup deposu 20 saniyede yanıt vermedi')), 20000))
+    ]);
+    console.log('GROUP SYNC: store result', {storePresent:result.storePresent, chatStorePresent:result.chatStorePresent, totalChats:result.totalChats, groups:result.groups.length});
+    let groupChats = result.groups;
+    if (!groupChats.length) {
+      console.log('GROUP SYNC: store empty, falling back to getChats()');
+      const chats = await Promise.race([
+        client.getChats(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('getChats 60 saniyede yanıt vermedi')), 60000))
+      ]);
       groupChats = chats.filter(chat => chat.isGroup).map(chat => ({id:chat.id._serialized,name:chat.name || 'İsimsiz grup',participants:chat.participants?.length || 0}));
     }
     for (const chat of groupChats) db.groups[chat.id] = { id:chat.id, name:chat.name, participants:chat.participants || 0 };
     save();
     addActivity('WhatsApp grupları eşitlendi: ' + groupChats.length);
+    console.log('GROUP SYNC: completed', groupChats.length);
     return groupChats.length;
-  })().finally(() => { groupSyncPromise = null; });
+  })().catch(e => { console.error('GROUP SYNC ERROR:',e.stack || e.message); throw e; }).finally(() => { groupSyncPromise = null; });
   return groupSyncPromise;
 }
 function addActivity(text) { db.activity.unshift({ at:new Date().toISOString(), text }); db.activity = db.activity.slice(0,300); save(); }
@@ -162,7 +176,7 @@ function startWhatsApp() {
     initializing=false; whatsappReady=true; reconnectAttempts=0; status='Bağlandı'; qrData=null;
     clientInfo={ phone:nextClient.info?.wid?.user || '', name:nextClient.info?.pushname || '' };
     addActivity('WhatsApp bağlantısı hazır');
-    syncGroups().catch(e => { lastError='Grup listesi alınamadı: ' + e.message; console.error('group sync:',e.message); });
+    setTimeout(() => syncGroups().catch(e => { lastError='Grup listesi alınamadı: ' + e.message; console.error('group sync:',e.message); }), 8000);
   });
   nextClient.on('auth_failure', msg => { console.error('WHATSAPP EVENT: auth_failure', msg); whatsappReady=false; initializing=false; status='Oturum hatası'; lastError=String(msg); addActivity('WhatsApp oturum doğrulaması başarısız; QR yeniden okutulmalı'); });
   nextClient.on('disconnected', reason => { console.error('WHATSAPP EVENT: disconnected', reason); whatsappReady=false; initializing=false; scheduleReconnect(reason); });
