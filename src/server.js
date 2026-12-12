@@ -603,7 +603,7 @@ async function startWhatsApp() {
       logger:pino({level:'silent'}),
       browser:baileys.Browsers.ubuntu('Chrome'),
       markOnlineOnConnect:false,
-      syncFullHistory:false,
+      syncFullHistory:true,
       printQRInTerminal:false,
       generateHighQualityLinkPreview:false
     });
@@ -661,6 +661,21 @@ async function startWhatsApp() {
       for (const msg of event.messages||[]) {
         try { await handleIncomingMessage(msg,sock,generation); }
         catch(e) { console.error('message handler:',e.message); lastError='Mesaj işleme: '+e.message; }
+      }
+    });
+    sock.ev.on('messaging-history.set',async event=>{
+      if (generation!==connectionGeneration) return;
+      const historyMessages=Array.isArray(event.messages)?event.messages:[];
+      const selectedIds=new Set(db.routing?.sourceGroupIds||[]);
+      const target=db.routing?.targetGroupId;
+      const candidates=historyMessages.filter(msg=>{
+        const jid=msg?.key?.remoteJid||'';
+        return jid.endsWith('@g.us') && selectedIds.has(jid) && !msg.key?.fromMe;
+      });
+      console.log('HISTORY SYNC:',JSON.stringify({received:historyMessages.length,selected:candidates.length,groups:(event.chats||[]).length}));
+      for(const msg of candidates){
+        try{await handleIncomingMessage(msg,sock,generation);}
+        catch(e){console.error('history message handler:',e.message);}
       }
     });
     console.log('WHATSAPP initialize: Baileys socket başlatıldı', {authDir:path.join(DATA_DIR,'baileys-session')});
