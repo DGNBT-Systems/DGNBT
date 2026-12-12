@@ -638,7 +638,7 @@ async function startWhatsApp() {
       logger:pino({level:'silent'}),
       browser:baileys.Browsers.ubuntu('Chrome'),
       markOnlineOnConnect:false,
-      syncFullHistory:true,
+      syncFullHistory:false,
       printQRInTerminal:false,
       generateHighQualityLinkPreview:false
     });
@@ -698,21 +698,7 @@ async function startWhatsApp() {
         catch(e) { console.error('message handler:',e.message); lastError='Mesaj işleme: '+e.message; }
       }
     });
-    sock.ev.on('messaging-history.set',async event=>{
-      if (generation!==connectionGeneration) return;
-      const historyMessages=Array.isArray(event.messages)?event.messages:[];
-      const selectedIds=new Set(db.routing?.sourceGroupIds||[]);
-      const target=db.routing?.targetGroupId;
-      const candidates=historyMessages.filter(msg=>{
-        const jid=msg?.key?.remoteJid||'';
-        return jid.endsWith('@g.us') && selectedIds.has(jid) && !msg.key?.fromMe;
-      });
-      console.log('HISTORY SYNC:',JSON.stringify({received:historyMessages.length,selected:candidates.length,groups:(event.chats||[]).length}));
-      for(const msg of candidates){
-        try{await handleIncomingMessage(msg,sock,generation);}
-        catch(e){console.error('history message handler:',e.message);}
-      }
-    });
+    // Deliberately ignore historical message sync; only live incoming messages are processed.
     console.log('WHATSAPP initialize: Baileys socket başlatıldı', {authDir:path.join(DATA_DIR,'baileys-session')});
   } catch(e) {
     initializing=false;
