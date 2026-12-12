@@ -79,7 +79,7 @@ function recordDriver(phone, name, message) {
 function startWhatsApp() {
   client = new Client({
     authStrategy: new LocalAuth({ dataPath:path.join(DATA_DIR, 'whatsapp-session'), clientId:'dgnbt' }),
-    puppeteer: { headless:true, args:['--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage'] }
+    puppeteer: { headless:true, executablePath:process.env.PUPPETEER_EXECUTABLE_PATH || undefined, args:['--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage'] }
   });
   client.on('qr', async qr => { qrData = await QRCode.toDataURL(qr); status='QR bekleniyor'; });
   client.on('authenticated', () => { status='Kimlik doğrulandı'; qrData=null; });
