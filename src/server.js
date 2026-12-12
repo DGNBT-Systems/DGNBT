@@ -72,9 +72,24 @@ let groupSyncPromise = null;
 function syncGroups() {
   if (groupSyncPromise) return groupSyncPromise;
   groupSyncPromise = (async () => {
-    const chats = await client.getChats();
-    const groupChats = chats.filter(x => x.isGroup);
-    for (const c of groupChats) db.groups[c.id._serialized] = { id:c.id._serialized, name:c.name || 'İsimsiz grup', participants:c.participants?.length || 0 };
+    let groupChats = [];
+    // getChats() serializes every WhatsApp chat and may hang on large accounts.
+    // Read only group metadata from the already-loaded WhatsApp Web store instead.
+    const page = client.pupPage;
+    if (page && !page.isClosed()) {
+      groupChats = await page.evaluate(() => {
+        const models = window.Store?.Chat?.models || [];
+        return models.filter(chat => chat.isGroup || chat.id?._serialized?.endsWith('@g.us')).map(chat => ({
+          id: chat.id?._serialized || (chat.id?.user && chat.id?.server ? chat.id.user + '@' + chat.id.server : ''),
+          name: chat.name || chat.formattedTitle || chat.contact?.name || 'İsimsiz grup',
+          participants: chat.groupMetadata?.participants?.length || chat.groupMetadata?.participantsCount || 0
+        })).filter(chat => chat.id);
+      });
+    } else {
+      const chats = await client.getChats();
+      groupChats = chats.filter(chat => chat.isGroup).map(chat => ({id:chat.id._serialized,name:chat.name || 'İsimsiz grup',participants:chat.participants?.length || 0}));
+    }
+    for (const chat of groupChats) db.groups[chat.id] = { id:chat.id, name:chat.name, participants:chat.participants || 0 };
     save();
     addActivity('WhatsApp grupları eşitlendi: ' + groupChats.length);
     return groupChats.length;
