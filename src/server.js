@@ -378,7 +378,73 @@ async function startWhatsApp() {
     const baileys=await import('@whiskeysockets/baileys');
     const makeWASocket=baileys.default;
     DisconnectReason=baileys.DisconnectReason;
-    const {state,saveCreds}=await baileys.useMultiFileAuthState(path.join(DATA_DIR,'baileys-session'));
+    const authDir=path.join(DATA_DIR,'baileys-session');
+    const authJournal=path.join(DATA_DIR,'baileys-keys.ndjson');
+    fs.mkdirSync(authDir,{recursive:true});
+    const BufferJSON=baileys.BufferJSON;
+    const keyTypes=['app-state-sync-key','app-state-sync-version','sender-key-memory','device-list','identity','sender-key','pre-key','session','message','lid','tctoken'];
+    const keyMap=new Map();
+    if(fs.existsSync(authJournal)){
+      const journal=fs.readFileSync(authJournal,'utf8');
+      for(const line of journal.split('\n')){
+        if(!line)continue;
+        try{const item=JSON.parse(line,BufferJSON.reviver);if(item.d)keyMap.delete(item.f);else keyMap.set(item.f,item.v);}catch(e){console.error('Auth journal row skipped:',e.message);}
+      }
+    }
+    const credsPath=path.join(authDir,'creds.json');
+    let creds=fs.existsSync(credsPath)?JSON.parse(fs.readFileSync(credsPath,'utf8'),BufferJSON.reviver):baileys.initAuthCreds();
+    const authFiles=fs.readdirSync(authDir).filter(name=>name.endsWith('.json')&&!['creds.json','creds.json.bak','creds.json.tmp'].includes(name));
+    let migrated=0, pending=[];
+    const journalFd=fs.openSync(authJournal,'a');
+    try{
+      for(const name of authFiles){
+        const stem=name.slice(0,-5);
+        const type=keyTypes.find(t=>stem.startsWith(t+'-'));
+        if(!type)continue;
+        if(keyMap.has(name)){try{fs.unlinkSync(path.join(authDir,name));}catch(e){}continue;}
+        let value;
+        try{value=JSON.parse(fs.readFileSync(path.join(authDir,name),'utf8'),BufferJSON.reviver);}catch(e){console.error('Auth key could not be read:',name,e.message);continue;}
+        pending.push({name,value});
+        if(pending.length>=200){
+          const rows=pending.map(x=>JSON.stringify({f:x.name,v:x.value},BufferJSON.replacer)).join('\n')+'\n';
+          fs.writeSync(journalFd,rows);fs.fsyncSync(journalFd);
+          for(const item of pending){keyMap.set(item.name,item.value);try{fs.unlinkSync(path.join(authDir,item.name));}catch(e){}migrated++;}
+          pending=[];
+        }
+      }
+      if(pending.length){
+        const rows=pending.map(x=>JSON.stringify({f:x.name,v:x.value},BufferJSON.replacer)).join('\n')+'\n';
+        fs.writeSync(journalFd,rows);fs.fsyncSync(journalFd);
+        for(const item of pending){keyMap.set(item.name,item.value);try{fs.unlinkSync(path.join(authDir,item.name));}catch(e){}migrated++;}
+      }
+    } finally {fs.closeSync(journalFd);}
+    if(migrated)console.log('Baileys auth keys safely migrated to compact journal:',migrated);
+    const state={creds,keys:{
+      get:async(type,ids)=>{
+        const result={};
+        for(const id of ids){
+          const value=keyMap.get(type+'-'+id+'.json');
+          if(value!==undefined)result[id]=type==='app-state-sync-key'?baileys.proto.Message.AppStateSyncKeyData.fromObject(value):value;
+        }
+        return result;
+      },
+      set:async(data)=>{
+        const rows=[];
+        for(const [type,entries] of Object.entries(data||{})){
+          for(const [id,value] of Object.entries(entries||{})){
+            const file=type+'-'+id+'.json';
+            if(value===null){keyMap.delete(file);rows.push(JSON.stringify({f:file,d:1}));}
+            else{keyMap.set(file,value);rows.push(JSON.stringify({f:file,v:value},BufferJSON.replacer));}
+          }
+        }
+        if(rows.length)fs.appendFileSync(authJournal,rows.join('\n')+'\n');
+      }
+    }};
+    const saveCreds=()=>{
+      const temp=credsPath+'.tmp';
+      fs.writeFileSync(temp,JSON.stringify(creds,BufferJSON.replacer));
+      fs.renameSync(temp,credsPath);
+    };
     const sock=makeWASocket({
       auth:state,
       logger:pino({level:'silent'}),
