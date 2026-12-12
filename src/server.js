@@ -21,6 +21,18 @@ try {
 } catch (e) {
   console.error('Could not remove obsolete WhatsApp session:', e.message);
 }
+function inspectDataStorage(dir, depth=0) {
+  const result={files:0,bytes:0,children:{}};
+  try {
+    for(const entry of fs.readdirSync(dir,{withFileTypes:true})) {
+      const full=path.join(dir,entry.name);
+      if(entry.isDirectory() && depth<2) result.children[entry.name]=inspectDataStorage(full,depth+1);
+      else if(entry.isFile()) { const size=fs.statSync(full).size; result.files++; result.bytes+=size; }
+    }
+  } catch(e) { result.error=e.message; }
+  return result;
+}
+try { const stat=fs.statfsSync(DATA_DIR); console.log('DGNBT STORAGE:',JSON.stringify({usage:inspectDataStorage(DATA_DIR),freeBytes:stat.bavail*stat.bsize,totalBytes:stat.blocks*stat.bsize})); } catch(e) { console.error('DGNBT STORAGE INSPECT:',e.message); }
 let db = { drivers: {}, groups: {}, jobs: [], activity: [], routing: { sourceGroupIds: [], targetGroupId: '', enabled: false }, botActive: true };
 try { if (fs.existsSync(DB_FILE)) db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch (e) { console.error('DB read:', e.message); }
 function save() { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
