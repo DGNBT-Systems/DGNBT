@@ -72,33 +72,47 @@ let groupSyncPromise = null;
 function syncGroups() {
   if (groupSyncPromise) return groupSyncPromise;
   groupSyncPromise = (async () => {
-    console.log('GROUP SYNC: started', {ready:whatsappReady, page:!!client?.pupPage, closed:client?.pupPage?.isClosed?.()});
-    if (!client || !whatsappReady || !client.pupPage || client.pupPage.isClosed()) {
+    const page = client?.pupPage;
+    console.log('GROUP SYNC: started', { ready:whatsappReady, page:!!page, closed:page?.isClosed?.() });
+    if (!client || !whatsappReady || !page || page.isClosed()) {
       throw new Error('WhatsApp Web sayfası hazır değil');
     }
-    // Use whatsapp-web.js's supported chat API; avoid walking the entire
-    // internal Store in one large synchronous browser evaluation.
+
+    // Do not call client.getChats(): it serializes every chat and can fail
+    // against recent WhatsApp Web builds. Read only the group ID and title.
     let timeout;
-    const chats = await Promise.race([
-      client.getChats(),
+    const groups = await Promise.race([
+      page.evaluate(() => {
+        const collections = window.require('WAWebCollections');
+        const models = collections.Chat.getModelsArray();
+        return models.flatMap(chat => {
+          const rawId = chat.id;
+          const id = rawId?._serialized || rawId?.$1;
+          if (typeof id !== 'string' || !id.endsWith('@g.us')) return [];
+          const participants = chat.groupMetadata?.participants;
+          return [{
+            id,
+            name: chat.name || chat.formattedTitle || chat.contact?.name || 'İsimsiz grup',
+            participants: Array.isArray(participants) ? participants.length :
+              (Array.isArray(participants?.models) ? participants.models.length : 0)
+          }];
+        });
+      }),
       new Promise((_, reject) => {
-        timeout = setTimeout(() => reject(new Error('WhatsApp sohbet listesi 120 saniyede yanıt vermedi')), 120000);
+        timeout = setTimeout(() => reject(new Error('WhatsApp grup listesi 90 saniyede yanıt vermedi')), 90000);
       })
     ]).finally(() => clearTimeout(timeout));
-    const groupChats = chats.filter(chat => chat.isGroup && chat.id?._serialized).map(chat => ({
-      id: chat.id._serialized,
-      name: chat.name || 'İsimsiz grup',
-      participants: Array.isArray(chat.participants) ? chat.participants.length : 0
-    }));
-    for (const chat of groupChats) {
-      db.groups[chat.id] = { id:chat.id, name:chat.name, participants:chat.participants };
+
+    if (!Array.isArray(groups)) throw new Error('WhatsApp grup listesi geçersiz yanıt verdi');
+    for (const group of groups) {
+      db.groups[group.id] = { id:group.id, name:group.name, participants:group.participants };
     }
     save();
-    addActivity('WhatsApp grupları eşitlendi: ' + groupChats.length);
-    console.log('GROUP SYNC: completed', groupChats.length, 'of', chats.length, 'chats');
-    return groupChats.length;
+    addActivity('WhatsApp grupları eşitlendi: ' + groups.length);
+    console.log('GROUP SYNC: completed', groups.length, 'groups');
+    return groups.length;
   })().catch(e => {
-    console.error('GROUP SYNC ERROR:',e.stack || e.message);
+    console.error('GROUP SYNC ERROR:', e.stack || e.message);
     throw e;
   }).finally(() => { groupSyncPromise = null; });
   return groupSyncPromise;
