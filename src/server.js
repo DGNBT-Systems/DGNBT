@@ -393,8 +393,10 @@ async function startWhatsApp() {
     }
     const credsPath=path.join(authDir,'creds.json');
     let creds=fs.existsSync(credsPath)?JSON.parse(fs.readFileSync(credsPath,'utf8'),BufferJSON.reviver):baileys.initAuthCreds();
-    const authFiles=fs.readdirSync(authDir).filter(name=>name.endsWith('.json')&&!['creds.json','creds.json.bak','creds.json.tmp'].includes(name));
-    let migrated=0, pending=[];
+    // The active creds.json is preserved; these interrupted-write leftovers are obsolete.
+    for(const stale of ['creds.json.bak','creds.json.tmp']){try{fs.unlinkSync(path.join(authDir,stale));}catch(e){}}
+    const authFiles=fs.readdirSync(authDir).filter(name=>name.endsWith('.json')&&!['creds.json'].includes(name));
+    let migrated=0;
     const journalFd=fs.openSync(authJournal,'a');
     try{
       for(const name of authFiles){
@@ -404,19 +406,14 @@ async function startWhatsApp() {
         if(keyMap.has(name)){try{fs.unlinkSync(path.join(authDir,name));}catch(e){}continue;}
         let value;
         try{value=JSON.parse(fs.readFileSync(path.join(authDir,name),'utf8'),BufferJSON.reviver);}catch(e){console.error('Auth key could not be read:',name,e.message);continue;}
-        pending.push({name,value});
-        if(pending.length>=200){
-          const rows=pending.map(x=>JSON.stringify({f:x.name,v:x.value},BufferJSON.replacer)).join('\n')+'\n';
-          fs.writeSync(journalFd,rows);fs.fsyncSync(journalFd);
-          for(const item of pending){keyMap.set(item.name,item.value);try{fs.unlinkSync(path.join(authDir,item.name));}catch(e){}migrated++;}
-          pending=[];
-        }
+        const row=JSON.stringify({f:name,v:value},BufferJSON.replacer)+'\n';
+        fs.writeSync(journalFd,row);
+        keyMap.set(name,value);
+        try{fs.unlinkSync(path.join(authDir,name));}catch(e){}
+        migrated++;
+        if(migrated%1000===0)fs.fsyncSync(journalFd);
       }
-      if(pending.length){
-        const rows=pending.map(x=>JSON.stringify({f:x.name,v:x.value},BufferJSON.replacer)).join('\n')+'\n';
-        fs.writeSync(journalFd,rows);fs.fsyncSync(journalFd);
-        for(const item of pending){keyMap.set(item.name,item.value);try{fs.unlinkSync(path.join(authDir,item.name));}catch(e){}migrated++;}
-      }
+      fs.fsyncSync(journalFd);
     } finally {fs.closeSync(journalFd);}
     if(migrated)console.log('Baileys auth keys safely migrated to compact journal:',migrated);
     const state={creds,keys:{
