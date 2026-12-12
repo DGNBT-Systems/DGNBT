@@ -179,7 +179,7 @@ function startWhatsApp() {
       headless: true,
       executablePath:process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium',
       protocolTimeout:300000,
-      args:['--headless=new','--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu','--no-zygote','--disable-background-networking','--disable-extensions','--disable-sync','--disable-default-apps','--disable-component-update','--disable-site-isolation-trials','--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints']
+      args:['--headless=new','--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu','--disable-background-networking','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows','--disable-extensions','--disable-sync','--disable-default-apps','--disable-component-update','--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,IntensiveWakeUpThrottling']
     }
   });
   client = nextClient;
