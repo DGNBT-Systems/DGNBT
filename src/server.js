@@ -78,6 +78,15 @@ function syncGroups() {
       throw new Error('WhatsApp Web sayfası hazır değil');
     }
 
+    // First verify that Chromium's page thread is responsive before reading
+    // WhatsApp's chat collection. The Web app may still be finishing its initial sync.
+    let probeTimer;
+    const probe = await Promise.race([
+      page.evaluate(() => ({ readyState:document.readyState, title:document.title })),
+      new Promise((_, reject) => { probeTimer = setTimeout(() => reject(new Error('WhatsApp sayfası yanıt vermiyor (ön kontrol)')), 12000); })
+    ]).finally(() => clearTimeout(probeTimer));
+    console.log('GROUP SYNC: page probe passed', probe);
+
     // Do not call client.getChats(): it serializes every chat and can fail
     // against recent WhatsApp Web builds. Read only the group ID and title.
     let timeout;
@@ -183,7 +192,7 @@ function startWhatsApp() {
     initializing=false; whatsappReady=true; reconnectAttempts=0; status='Bağlandı'; qrData=null;
     clientInfo={ phone:nextClient.info?.wid?.user || '', name:nextClient.info?.pushname || '' };
     addActivity('WhatsApp bağlantısı hazır');
-    setTimeout(() => syncGroups().catch(e => { lastError='Grup listesi alınamadı: ' + e.message; console.error('group sync:',e.message); }), 20000);
+    setTimeout(() => syncGroups().catch(e => { lastError='Grup listesi alınamadı: ' + e.message; console.error('group sync:',e.message); }), 60000);
   });
   nextClient.on('auth_failure', msg => { console.error('WHATSAPP EVENT: auth_failure', msg); whatsappReady=false; initializing=false; status='Oturum hatası'; lastError=String(msg); addActivity('WhatsApp oturum doğrulaması başarısız; QR yeniden okutulmalı'); });
   nextClient.on('disconnected', reason => { console.error('WHATSAPP EVENT: disconnected', reason); whatsappReady=false; initializing=false; scheduleReconnect(reason); });
