@@ -127,6 +127,16 @@ app.post('/api/send', auth, async (req,res) => {
   } catch(e) { lastError='Mesaj gönderilemedi: '+e.message; res.status(500).json({ error:e.message }); }
 });
 
+function driverSafeJobSummary(job){
+  const lines=[];
+  if(job.origin || job.destination) lines.push('📍 Güzergâh: '+(job.origin||'Belirtilmedi')+' → '+(job.destination||'Belirtilmedi'));
+  if(job.price) lines.push('💰 Ücret: '+job.price);
+  if(job.vehicle) lines.push('🚘 Araç: '+job.vehicle);
+  if(job.distance) lines.push('📏 Mesafe: '+job.distance);
+  if(!lines.length) lines.push('Yeni bir iş atandı. İşin özel ayrıntıları için yöneticinle iletişime geç.');
+  lines.push('🔒 Yolcu iletişim bilgileri ve özel müşteri notları yalnızca yönetici panelindedir.');
+  return lines.join('\n');
+}
 app.post('/api/assign-job', auth, async (req,res) => {
   const job=db.jobs.find(x=>x.id===req.body?.jobId);
   const driver=db.drivers[normalizePhone(req.body?.phone)];
@@ -142,7 +152,7 @@ app.post('/api/assign-job', auth, async (req,res) => {
   const base=(req.get('x-forwarded-proto')||req.protocol)+'://'+req.get('host');
   const trackUrl=base+'/driver.html?token='+trackToken;
   let notificationSent=false,notificationError='';
-  try{if(client&&whatsappReady){await client.sendMessage(driver.phone+'@s.whatsapp.net',{text:'✅ İş sana atandı.\n\n'+job.text+'\n\n📍 Durum ve konum bildirimi: '+trackUrl});notificationSent=true;}else notificationError='WhatsApp bağlı değil; atama kaydedildi ancak şoföre mesaj gönderilemedi.';}
+  try{if(client&&whatsappReady){await client.sendMessage(driver.phone+'@s.whatsapp.net',{text:'✅ İş sana atandı.\n\n'+driverSafeJobSummary(job)+'\n\n📍 Durum ve konum bildirimi: '+trackUrl});notificationSent=true;}else notificationError='WhatsApp bağlı değil; atama kaydedildi ancak şoföre mesaj gönderilemedi.';}
   catch(e){notificationError='Atama kaydedildi ancak bildirim gönderilemedi: '+e.message;lastError=notificationError;}
   addActivity('İş şoföre atandı: '+(driver.name||driver.phone));res.json({ok:true,trackUrl,notificationSent,notificationError});
 });
@@ -150,7 +160,7 @@ const TRACK_STATUSES=['KABUL EDILDI','YOLA CIKTI','YOLCU ALINDI','TAMAMLANDI','I
 function findTrackedJob(token){return db.jobs.find(j=>j.trackToken===token);}
 app.get('/api/driver-track/:token',(req,res)=>{
   const job=findTrackedJob(req.params.token);if(!job)return res.status(404).json({error:'Takip bağlantısı geçersiz'});
-  res.json({ok:true,job:{id:job.id,text:job.text||job.cleanText||'',origin:job.origin||'',destination:job.destination||'',price:job.price||'',status:job.tracking?.status||job.status||'ATANDI',history:job.tracking?.history||[]},driver:job.assignedDriver||{}});
+  res.json({ok:true,job:{id:job.id,text:driverSafeJobSummary(job),origin:job.origin||'',destination:job.destination||'',price:job.price||'',vehicle:job.vehicle||'',distance:job.distance||'',status:job.tracking?.status||job.status||'ATANDI',history:job.tracking?.history||[]},driver:job.assignedDriver?{name:job.assignedDriver.name||''}:{}});
 });
 app.post('/api/driver-track/:token',(req,res)=>{
   const job=findTrackedJob(req.params.token);if(!job)return res.status(404).json({error:'Takip bağlantısı geçersiz'});
