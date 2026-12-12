@@ -88,6 +88,7 @@ app.get('/api/state', auth, (req, res) => res.json({
   drivers: Object.values(db.drivers).sort((a,b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
   groups: Object.values(db.groups).sort((a,b) => a.name.localeCompare(b.name)),
   jobs: db.jobs.slice(0,100), activity: db.activity.slice(0,100),
+  driverStats: Object.values(db.drivers).map(d=>{const assigned=db.jobs.filter(j=>normalizePhone(j.assignedDriver?.phone)===normalizePhone(d.phone));return {phone:d.phone,assigned:assigned.length,completed:assigned.filter(j=>(j.tracking?.status||j.status)==='TAMAMLANDI').length,cancelled:assigned.filter(j=>(j.tracking?.status||j.status)==='IPTAL').length,active:assigned.filter(j=>!['TAMAMLANDI','IPTAL'].includes(j.tracking?.status||j.status)).length};}),
   counts: { drivers: Object.keys(db.drivers).length, groups: Object.keys(db.groups).length, jobs: db.jobs.length }
 }));
 app.post('/api/groups/refresh', auth, async (req,res) => {
@@ -128,6 +129,8 @@ app.post('/api/assign-job', auth, async (req,res) => {
   const job=db.jobs.find(x=>x.id===req.body?.jobId);
   const driver=db.drivers[normalizePhone(req.body?.phone)];
   if(!job||!driver)return res.status(404).json({error:'İlan veya şoför bulunamadı'});
+  if(job.assignedDriver && normalizePhone(job.assignedDriver.phone)!==normalizePhone(driver.phone))return res.status(409).json({error:'Bu işe zaten başka bir şoför atanmış'});
+  if(driver.activeJobId && driver.activeJobId!==job.id){const active=db.jobs.find(x=>x.id===driver.activeJobId);if(active && !['TAMAMLANDI','IPTAL'].includes(active.tracking?.status||active.status))return res.status(409).json({error:'Şoförün zaten aktif bir işi var'});}
   const now=new Date().toISOString(),trackToken=crypto.randomBytes(24).toString('hex');
   const lead=(job.leads||[]).find(x=>x.phone===driver.phone);
   if(lead){lead.status='ATANDI';lead.assignedAt=now;}
@@ -136,9 +139,10 @@ app.post('/api/assign-job', auth, async (req,res) => {
   driver.status='DOLU';driver.updatedAt=now;driver.activeJobId=job.id;save();
   const base=(req.get('x-forwarded-proto')||req.protocol)+'://'+req.get('host');
   const trackUrl=base+'/driver.html?token='+trackToken;
-  try{if(client&&whatsappReady)await client.sendMessage(driver.phone+'@s.whatsapp.net',{text:'✅ İş sana atandı.\n\n'+job.text+'\n\n📍 Durum ve konum bildirimi: '+trackUrl});}
-  catch(e){lastError='Atama bildirimi gönderilemedi: '+e.message;}
-  addActivity('İş şoföre atandı: '+(driver.name||driver.phone));res.json({ok:true,trackUrl});
+  let notificationSent=false,notificationError='';
+  try{if(client&&whatsappReady){await client.sendMessage(driver.phone+'@s.whatsapp.net',{text:'✅ İş sana atandı.\n\n'+job.text+'\n\n📍 Durum ve konum bildirimi: '+trackUrl});notificationSent=true;}else notificationError='WhatsApp bağlı değil; atama kaydedildi ancak şoföre mesaj gönderilemedi.';}
+  catch(e){notificationError='Atama kaydedildi ancak bildirim gönderilemedi: '+e.message;lastError=notificationError;}
+  addActivity('İş şoföre atandı: '+(driver.name||driver.phone));res.json({ok:true,trackUrl,notificationSent,notificationError});
 });
 const TRACK_STATUSES=['KABUL EDILDI','YOLA CIKTI','YOLCU ALINDI','TAMAMLANDI','IPTAL'];
 function findTrackedJob(token){return db.jobs.find(j=>j.trackToken===token);}
@@ -170,11 +174,20 @@ app.post('/api/jobs/:id/status',auth,(req,res)=>{
 });
 
 app.post('/api/drivers', auth, (req,res) => {
-  const { phone, name, vehicle, note } = req.body || {};
-  const key = String(phone || '').replace(/\D/g,'');
+  const { phone, name, vehicle, note, district } = req.body || {};
+  const key = normalizePhone(phone);
   if (key.length < 10) return res.status(400).json({ error:'Geçerli telefon numarası gerekli' });
-  db.drivers[key] = { ...(db.drivers[key] || {}), phone:key, name:name || db.drivers[key]?.name || 'İsimsiz şoför', vehicle:vehicle || '', note:note || '', updatedAt:new Date().toISOString(), source:'panel' };
+  const old=db.drivers[key]||{};
+  db.drivers[key] = { ...old, phone:key, name:name || old.name || 'İsimsiz şoför', vehicle:vehicle ?? old.vehicle ?? '', note:note ?? old.note ?? '', district:district ?? old.district ?? '', updatedAt:new Date().toISOString(), source:old.source || 'panel' };
   save(); res.json({ ok:true, driver:db.drivers[key] });
+});
+app.put('/api/drivers/:phone', auth, (req,res) => {
+  const key=normalizePhone(req.params.phone),old=db.drivers[key];
+  if(!old)return res.status(404).json({error:'Şoför bulunamadı'});
+  const {name,vehicle,note,district,status}=req.body||{};
+  if(status!==undefined && !['BOŞ','DOLU'].includes(String(status).toUpperCase()))return res.status(400).json({error:'Geçersiz şoför durumu'});
+  db.drivers[key]={...old,name:name??old.name,vehicle:vehicle??old.vehicle,note:note??old.note,district:district??old.district,status:status?String(status).toUpperCase():old.status,updatedAt:new Date().toISOString()};
+  save();res.json({ok:true,driver:db.drivers[key]});
 });
 
 function addActivity(text) {
@@ -386,6 +399,13 @@ async function handleIncomingMessage(msg, sock, generation) {
       addActivity('Şoför DOLU oldu: ' + (name || phone));
       try { await sock.sendMessage(remote, { text: '✅ DOLU olarak güncellendin.' }); } catch(e) {}
       save();
+      return;
+    }
+    // Save ordinary private replies too; a message without a quoted job is not assigned to a specific job.
+    if (phone.length >= 10 && body) {
+      const old = db.drivers[phone] || {};
+      db.drivers[phone] = { ...old, phone, name:old.name || name || 'WhatsApp şoförü', lastMessage:body.slice(0,300), lastSeenAt:now, updatedAt:now, source:old.source || 'whatsapp' };
+      save();
     }
     return;
   }
@@ -411,19 +431,7 @@ async function handleIncomingMessage(msg, sock, generation) {
       };
       addActivity('Şoför ' + db.drivers[phone].status + ' kaydedildi: ' + (name || phone) + (district ? ' · ' + district : ''));
       save();
-      if (isAvailable) {
-        for (const job of db.jobs) {
-          if (job.status !== 'ATANDI' && districtMatches(job.origin || '', district || db.drivers[phone].districtKey)) {
-            try {
-              await sock.sendMessage(phone + '@s.whatsapp.net', { text:'📍 BÖLGENE UYGUN İŞ\n' + (job.text || job.cleanText || '') + '\n\nİlgileniyorsan bu ilan mesajına V diye yanıt ver.' });
-              job.notifiedDriverPhones ||= [];
-              if (!job.notifiedDriverPhones.includes(phone)) job.notifiedDriverPhones.push(phone);
-            } catch(e) { console.error('Driver matching notification:',e.message); }
-          }
-        }
-        save();
-      }
-      try {
+availability legacy V flow      try {
         await sock.sendMessage(remote, { text:isAvailable
           ? '✅ ' + (db.drivers[phone].name || phone) + ' BOŞ olarak kaydedildi.' + (district ? ' Bölge: ' + district : '')
           : '✅ ' + (db.drivers[phone].name || phone) + ' DOLU olarak kaydedildi.' });
@@ -505,15 +513,7 @@ async function handleIncomingMessage(msg, sock, generation) {
         db.jobs.unshift(job);
         db.jobs = db.jobs.slice(0,1000);
         addActivity('İlan aktarıldı: ' + groupName + ' · ' + (job.origin || 'Güzergâh yok') + ' → ' + (job.destination || '') + ' · ' + (job.price || 'Ücret yok'));
-        for (const driver of Object.values(db.drivers)) {
-          if (driver.status === 'BOŞ' && districtMatches(job.origin, driver.district || driver.districtKey) && !job.notifiedDriverPhones.includes(driver.phone)) {
-            try {
-              await sock.sendMessage(driver.phone + '@s.whatsapp.net', { text:'📍 BÖLGENE UYGUN İŞ\n' + formatted + '\n\nİlgileniyorsan Venom grubundaki ilan mesajına V diye yanıt ver.' });
-              job.notifiedDriverPhones.push(driver.phone);
-            } catch(e) { console.error('Driver job notification:',e.message); }
-          }
-        }
-        save();
+forward legacy V flow        save();
       } catch(e) {
         console.error('JOB FORWARD FAILED:',e.stack || e.message);
         addActivity('İlan aktarılamadı: ' + groupName + ' · ' + e.message);
