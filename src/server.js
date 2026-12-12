@@ -94,6 +94,19 @@ app.post('/api/send', auth, async (req,res) => {
     res.json({ ok:true });
   } catch(e) { lastError='Mesaj gönderilemedi: '+e.message; res.status(500).json({ error:e.message }); }
 });
+
+app.post('/api/assign-job', auth, async (req,res) => {
+  const job=db.jobs.find(x=>x.id===req.body?.jobId);
+  const driver=db.drivers[normalizePhone(req.body?.phone)];
+  if(!job||!driver)return res.status(404).json({error:'İlan veya şoför bulunamadı'});
+  job.status='ATANDI';job.assignedDriver={name:driver.name,phone:driver.phone};job.assignedAt=new Date().toISOString();
+  driver.status='DOLU';driver.updatedAt=new Date().toISOString();save();
+  try { if(client&&whatsappReady) await client.sendMessage(driver.phone+'@s.whatsapp.net',{text:'✅ İş sana atandı.\\n\\n'+job.text}); }
+  catch(e){lastError='Atama bildirimi gönderilemedi: '+e.message;}
+  addActivity('İş şoföre atandı: '+(driver.name||driver.phone));
+  res.json({ok:true});
+});
+
 app.post('/api/drivers', auth, (req,res) => {
   const { phone, name, vehicle, note } = req.body || {};
   const key = String(phone || '').replace(/\D/g,'');
@@ -172,6 +185,69 @@ function extractMessageText(message) {
     m.pollCreationMessage?.name ||
     '';
 }
+
+function normalizeText(value='') {
+  return String(value).toLocaleLowerCase('tr-TR').replaceAll('ı','i').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9\s]/g,' ').replace(/\s+/g,' ').trim();
+}
+function parseJob(text) {
+  const lines=String(text||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  if(!lines.length) return null;
+  const job={raw:String(text)};
+  const first=lines[0].replace(/[👉➡️→]/gu,' ').trim();
+  let m=first.match(/^(.+?)\s*[-–—>\/]+\s*(.+?)\s+(\d[\d.,]*\s*\+*)$/u);
+  if(m){job.origin=m[1].trim();job.destination=m[2].trim();job.price=m[3].replace(/\s+/g,'');}
+  if(!job.origin){
+    m=first.match(/^(.+?)\s+(\d[\d.,]*(?:\s*\+\s*\d[\d.,]*)*\s*\+*)$/u);
+    if(m){const parts=m[1].split(/\s+/);if(parts.length>=2){job.origin=parts[0];job.destination=parts.slice(1).join(' ');job.price=m[2].replace(/\s+/g,'');}}
+  }
+  for(const line of lines){
+    const kv=line.match(/^([^:=-]+)\s*[:=-]\s*(.+)$/);
+    if(!kv)continue;
+    const k=normalizeText(kv[1]),v=kv[2].trim();
+    if(['cikis','nereden'].includes(k))job.origin=v;
+    if(['varis','nereye'].includes(k))job.destination=v;
+    if(['ucret','fiyat'].includes(k))job.price=v;
+    if(['km','mesafe'].includes(k))job.distance=v;
+    if(['arac','arac tipi'].includes(k))job.vehicle=v;
+  }
+  const all=normalizeText(text);
+  const km=String(text).match(/\b\d+(?:[.,]\d+)?\s*km\b/i);if(km)job.distance=km[0];
+  if(!job.price){const p=String(text).match(/\b\d{3,}(?:[.,]\d+)?\s*(?:tl|₺)?\s*\+*/i);if(p)job.price=p[0].trim();}
+  if(!job.origin && !job.destination && !job.price){
+    const context=/\b(transfer|sofor|personel|havalimani|havaalani|airport|yolcu|musteri|arac lazim|is var|is aktarimi)\b/.test(all);
+    if(!context)return null;
+  }
+  job.createdAt=new Date().toISOString();
+  return job;
+}
+function isJobPost(text) {
+  const raw=String(text||'').trim();if(raw.length<8)return false;
+  const n=normalizeText(raw);
+  const parsed=parseJob(raw);
+  if(parsed && (parsed.origin||parsed.destination||parsed.price))return true;
+  const fare=/\b\d{3,}(?:[.,]\d+)?\s*(?:tl|₺)?\s*\+*/i.test(raw);
+  const route=/[-–—→>\/]/.test(raw)||/\b\d+(?:[.,]\d+)?\s*km\b/i.test(raw);
+  const context=/\b(transfer|sofor|personel|havalimani|havaalani|airport|yolcu|musteri|vip|arac|is var|is aktarimi|al is|birakis)\b/.test(n);
+  return (fare&&route)||(context&&(fare||route));
+}
+function cleanJobText(text) {
+  return String(text||'').split(/\r?\n/).filter(line=>{
+    const n=normalizeText(line);
+    return !/^(iletisim|telefon|tel|whatsapp|numara)\b/.test(n) && !/(https?:\/\/|www\.|wa\.me\/|chat\.whatsapp\.com)/i.test(line);
+  }).map(line=>line.replace(/\b(?:\+?90[\s().-]*)?0?5\d{2}[\s().-]*\d{3}[\s().-]*\d{2}[\s().-]*\d{2}\b/g,'[iletişim gizlendi]')).join('\n').trim();
+}
+function jobFingerprint(text) {
+  const cleaned=String(text||'').split(/\r?\n/).filter(line=>{
+    const n=normalizeText(line);
+    return n && !/(https?:\/\/|www\.|wa\.me\/|chat\.whatsapp\.com|iletisim|telefon|whatsapp|numara)/i.test(n) && !/(?:\+?90[\s().-]*)?0?5\d{2}[\s().-]*\d{3}[\s().-]*\d{2}[\s().-]*\d{2}/.test(line);
+  }).join(' ');
+  return crypto.createHash('sha256').update(normalizeText(cleaned)).digest('hex');
+}
+function districtMatches(origin,district) {
+  const a=normalizeText(origin),b=normalizeText(district);
+  return !!a&&!!b&&(a===b||a.startsWith(b+' ')||a.includes(b));
+}
+
 function jidPhone(jid) {
   if (!jid || typeof jid !== 'string') return '';
   return normalizePhone(jid.split('@')[0].split(':')[0]);
@@ -189,7 +265,18 @@ async function handleIncomingMessage(msg, sock, generation) {
   const body=String(extractMessageText(msg.message) || '').trim();
   if (phone.length >= 10) recordDriver(phone,name,body);
   if (!isGroup) {
-    addActivity('Özel mesaj alındı: ' + (name || phone || 'WhatsApp kullanıcısı'));
+    const normalized=normalizeText(body);
+    const availability=body.match(/^(.+?)\s+(boş|bos)$/i);
+    if(availability && phone.length>=10){
+      const district=availability[1].trim();
+      db.drivers[phone]={...(db.drivers[phone]||{}),phone,name:db.drivers[phone]?.name||name||'Şoför',district,districtKey:normalizeText(district),status:'BOŞ',updatedAt:new Date().toISOString()};
+      addActivity('Şoför BOŞ kaydedildi: '+(name||phone)+' · '+district);
+      try{await sock.sendMessage(remote,{text:'✅ '+district+' için BOŞ olarak kaydedildin. DOLU yazınca durumun güncellenecek.'});}catch(e){}
+    } else if(/^dolu$/i.test(normalized) && db.drivers[phone]){
+      db.drivers[phone].status='DOLU';db.drivers[phone].updatedAt=new Date().toISOString();
+      addActivity('Şoför DOLU oldu: '+(name||phone));
+      try{await sock.sendMessage(remote,{text:'✅ DOLU olarak güncellendin.'});}catch(e){}
+    } else addActivity('Özel mesaj alındı: ' + (name || phone || 'WhatsApp kullanıcısı'));
     return;
   }
   const groupName=db.groups[remote]?.name || 'WhatsApp grubu';
@@ -197,15 +284,34 @@ async function handleIncomingMessage(msg, sock, generation) {
     db.groups[remote]={id:remote,name:groupName,participants:0};
     save();
   }
-  const adPattern=/(transfer|şoför|sofor|personel|iş\s*var|is\s*var|araç|arac|alım|alim|bırak|birak|güzergah|güzergâh|istanbul|ankara|antalya|bursa|izmir|sabiha|havalimanı|havaalanı|km|tl|₺|\+?90\s?5\d{2})/i;
   const selected=db.routing?.enabled && db.routing.sourceGroupIds.includes(remote);
-  if (selected && body.length >= 18 && adPattern.test(body) && db.routing.targetGroupId) {
-    const digest=crypto.createHash('sha256').update(body.replace(/\s+/g,' ').toLocaleLowerCase('tr-TR')).digest('hex');
+  if (selected && isJobPost(body) && db.routing.targetGroupId) {
+    const digest=jobFingerprint(body);
     if (!db.jobs.some(j=>j.digest===digest)) {
-      await sock.sendMessage(db.routing.targetGroupId,{text:body});
-      db.jobs.unshift({id:crypto.randomUUID(),digest,text:body,sourceGroupId:remote,sourceGroupName:groupName,forwardedAt:new Date().toISOString()});
-      db.jobs=db.jobs.slice(0,500);
-      addActivity('İlan hedef gruba aktarıldı: '+groupName);
+      const parsed=parseJob(body)||{};
+      const clean=cleanJobText(body);
+      const formatted=['📥 DGNBT İLAN AKTARIMI','Kaynak grup: '+groupName,
+        parsed.origin?'Çıkış: '+parsed.origin:'',
+        parsed.destination?'Varış: '+parsed.destination:'',
+        parsed.price?'Ücret: '+parsed.price:'',
+        parsed.distance?'Mesafe: '+parsed.distance:'',
+        parsed.vehicle?'Araç: '+parsed.vehicle:'',
+        '',clean].filter(Boolean).join('\n');
+      const sent=await sock.sendMessage(db.routing.targetGroupId,{text:formatted});
+      const job={id:crypto.randomUUID(),digest,text:body,cleanText:clean,sourceGroupId:remote,sourceGroupName:groupName,
+        origin:parsed.origin||'',destination:parsed.destination||'',price:parsed.price||'',distance:parsed.distance||'',
+        vehicle:parsed.vehicle||'',forwardedAt:new Date().toISOString(),forwardedMessageId:sent?.key?.id||null,
+        targetGroupId:db.routing.targetGroupId,status:'BEKLIYOR',notifiedDriverPhones:[]};
+      db.jobs.unshift(job);db.jobs=db.jobs.slice(0,500);
+      addActivity('İlan ayrıştırıldı ve hedef gruba aktarıldı: '+groupName+' · '+(job.origin||'Güzergâh yok')+' → '+(job.destination||'')+' · '+(job.price||'Ücret yok'));
+      const origin=job.origin;
+      for(const driver of Object.values(db.drivers)){
+        if(driver.status==='BOŞ'&&districtMatches(origin,driver.district||driver.districtKey)&&!job.notifiedDriverPhones.includes(driver.phone)){
+          try{await sock.sendMessage(driver.phone+'@s.whatsapp.net',{text:'📍 BÖLGENE UYGUN İŞ\\n'+formatted+'\\n\\nİlgileniyorsan ilan mesajına V diye yanıt ver.'});job.notifiedDriverPhones.push(driver.phone);}
+          catch(e){console.error('Driver job notification:',e.message);}
+        }
+      }
+      save();
     } else addActivity('Tekrarlanan ilan atlandı: '+groupName);
   } else addActivity('Gruptan mesaj alındı: '+groupName);
   save();
