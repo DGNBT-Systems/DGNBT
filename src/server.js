@@ -447,7 +447,7 @@ async function handleIncomingMessage(msg, sock, generation) {
       };
       addActivity('Şoför ' + db.drivers[phone].status + ' kaydedildi: ' + (name || phone) + (district ? ' · ' + district : ''));
       save();
-availability legacy V flow      try {
+      try {
         await sock.sendMessage(remote, { text:isAvailable
           ? '✅ ' + (db.drivers[phone].name || phone) + ' BOŞ olarak kaydedildi.' + (district ? ' Bölge: ' + district : '')
           : '✅ ' + (db.drivers[phone].name || phone) + ' DOLU olarak kaydedildi.' });
@@ -529,7 +529,7 @@ availability legacy V flow      try {
         db.jobs.unshift(job);
         db.jobs = db.jobs.slice(0,1000);
         addActivity('İlan aktarıldı: ' + groupName + ' · ' + (job.origin || 'Güzergâh yok') + ' → ' + (job.destination || '') + ' · ' + (job.price || 'Ücret yok'));
-forward legacy V flow        save();
+        save();
       } catch(e) {
         console.error('JOB FORWARD FAILED:',e.stack || e.message);
         addActivity('İlan aktarılamadı: ' + groupName + ' · ' + e.message);
