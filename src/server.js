@@ -81,6 +81,7 @@ function recordDriver(phone, name, message) {
 let reconnectAttempts = 0;
 let reconnectTimer = null;
 let initializing = false;
+let whatsappReady = false;
 let shuttingDown = false;
 function scheduleReconnect(reason) {
   if (shuttingDown || reconnectTimer) return;
@@ -99,6 +100,7 @@ function scheduleReconnect(reason) {
 function startWhatsApp() {
   if (initializing || shuttingDown) return;
   initializing = true;
+  whatsappReady = false;
   status = 'WhatsApp başlatılıyor';
   const authDir = path.join(DATA_DIR, 'whatsapp-session');
   const profileDir = path.join(authDir, 'session-dgnbt');
@@ -126,11 +128,11 @@ function startWhatsApp() {
   client = nextClient;
   nextClient.on('qr', async qr => { console.log('WHATSAPP EVENT: QR received'); try { qrData = await QRCode.toDataURL(qr); status='QR bekleniyor'; initializing=false; } catch(e) { lastError='QR oluşturulamadı: '+e.message; console.error('QR generation:',e); } });
   nextClient.on('authenticated', () => { console.log('WHATSAPP EVENT: authenticated'); status='Kimlik doğrulandı'; qrData=null; });
-  nextClient.on('loading_screen', (percent, message) => { console.log('WHATSAPP loading:', percent, message); status='WhatsApp yükleniyor %'+percent; });
+  nextClient.on('loading_screen', (percent, message) => { console.log('WHATSAPP loading:', percent, message); if (!whatsappReady) status='WhatsApp yükleniyor %'+percent; });
   nextClient.on('change_state', state => { console.log('WHATSAPP state:', state); });
   nextClient.on('ready', async () => {
     console.log('WHATSAPP EVENT: ready');
-    initializing=false; reconnectAttempts=0; status='Bağlandı'; qrData=null;
+    initializing=false; whatsappReady=true; reconnectAttempts=0; status='Bağlandı'; qrData=null;
     clientInfo={ phone:nextClient.info?.wid?.user || '', name:nextClient.info?.pushname || '' };
     addActivity('WhatsApp bağlantısı hazır');
     try {
@@ -140,8 +142,8 @@ function startWhatsApp() {
       save(); addActivity('WhatsApp grupları otomatik yüklendi: ' + groupChats.length);
     } catch(e) { lastError='Grup listesi alınamadı: ' + e.message; console.error('group sync:',e.message); }
   });
-  nextClient.on('auth_failure', msg => { console.error('WHATSAPP EVENT: auth_failure', msg); initializing=false; status='Oturum hatası'; lastError=String(msg); addActivity('WhatsApp oturum doğrulaması başarısız; QR yeniden okutulmalı'); });
-  nextClient.on('disconnected', reason => { console.error('WHATSAPP EVENT: disconnected', reason); initializing=false; scheduleReconnect(reason); });
+  nextClient.on('auth_failure', msg => { console.error('WHATSAPP EVENT: auth_failure', msg); whatsappReady=false; initializing=false; status='Oturum hatası'; lastError=String(msg); addActivity('WhatsApp oturum doğrulaması başarısız; QR yeniden okutulmalı'); });
+  nextClient.on('disconnected', reason => { console.error('WHATSAPP EVENT: disconnected', reason); whatsappReady=false; initializing=false; scheduleReconnect(reason); });
   nextClient.on('message', async msg => {
     try {
       if (msg.fromMe || msg.from.endsWith('@status') || db.botActive === false) return;
