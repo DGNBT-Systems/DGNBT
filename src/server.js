@@ -41,12 +41,11 @@ app.get('/api/state', auth, (req, res) => res.json({
   counts: { drivers: Object.keys(db.drivers).length, groups: Object.keys(db.groups).length, jobs: db.jobs.length }
 }));
 app.post('/api/groups/refresh', auth, async (req,res) => {
-  if (!client || status !== 'Bağlandı') return res.status(409).json({ error: 'WhatsApp bağlı değil' });
+  if (!client || !whatsappReady) return res.status(409).json({ error: 'WhatsApp bağlı değil' });
   try {
-    const chats = await client.getChats();
-    for (const c of chats.filter(x => x.isGroup)) db.groups[c.id._serialized] = { id:c.id._serialized, name:c.name || 'İsimsiz grup', participants:c.participants?.length || 0 };
-    save(); res.json({ groups: Object.keys(db.groups).length });
-  } catch(e) { res.status(500).json({ error:e.message }); }
+    const count = await syncGroups();
+    res.json({ groups: count });
+  } catch(e) { lastError='Grup listesi alınamadı: '+e.message; console.error('group sync:',e.message); res.status(504).json({ error:'WhatsApp grup listesi zaman aşımına uğradı. Biraz bekleyip tekrar deneyin.' }); }
 });
 app.post('/api/control', auth, (req,res) => { const active=!!req.body?.active; db.botActive=active; save(); addActivity(active?'DGNBT botu etkinleştirildi':'DGNBT botu durduruldu'); res.json({ok:true,botActive:active}); });
 app.post('/api/routing', auth, (req,res) => { const v=req.body||{}; if(!Array.isArray(v.sourceGroupIds)||typeof v.targetGroupId!=='string') return res.status(400).json({error:'Kaynak ve hedef grup gerekli'}); db.routing={sourceGroupIds:v.sourceGroupIds.filter(x=>typeof x==='string'),targetGroupId:v.targetGroupId,enabled:!!v.enabled}; save(); addActivity('Otomatik aktarım ayarları kaydedildi'); res.json({ok:true}); });
@@ -69,6 +68,19 @@ app.post('/api/drivers', auth, (req,res) => {
 });
 
 let client;
+let groupSyncPromise = null;
+function syncGroups() {
+  if (groupSyncPromise) return groupSyncPromise;
+  groupSyncPromise = (async () => {
+    const chats = await client.getChats();
+    const groupChats = chats.filter(x => x.isGroup);
+    for (const c of groupChats) db.groups[c.id._serialized] = { id:c.id._serialized, name:c.name || 'İsimsiz grup', participants:c.participants?.length || 0 };
+    save();
+    addActivity('WhatsApp grupları eşitlendi: ' + groupChats.length);
+    return groupChats.length;
+  })().finally(() => { groupSyncPromise = null; });
+  return groupSyncPromise;
+}
 function addActivity(text) { db.activity.unshift({ at:new Date().toISOString(), text }); db.activity = db.activity.slice(0,300); save(); }
 function normalizePhone(raw) { return String(raw || '').replace(/\D/g,''); }
 function recordDriver(phone, name, message) {
@@ -121,7 +133,7 @@ function startWhatsApp() {
     puppeteer: {
       headless: true,
       executablePath:process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium',
-      protocolTimeout:120000,
+      protocolTimeout:300000,
       args:['--headless=new','--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu','--no-zygote','--disable-features=Translate,BackForwardCache']
     }
   });
@@ -135,12 +147,7 @@ function startWhatsApp() {
     initializing=false; whatsappReady=true; reconnectAttempts=0; status='Bağlandı'; qrData=null;
     clientInfo={ phone:nextClient.info?.wid?.user || '', name:nextClient.info?.pushname || '' };
     addActivity('WhatsApp bağlantısı hazır');
-    try {
-      const chats = await nextClient.getChats();
-      const groupChats = chats.filter(x => x.isGroup);
-      for (const c of groupChats) db.groups[c.id._serialized] = { id:c.id._serialized, name:c.name || 'İsimsiz grup', participants:c.participants?.length || 0 };
-      save(); addActivity('WhatsApp grupları otomatik yüklendi: ' + groupChats.length);
-    } catch(e) { lastError='Grup listesi alınamadı: ' + e.message; console.error('group sync:',e.message); }
+    syncGroups().catch(e => { lastError='Grup listesi alınamadı: ' + e.message; console.error('group sync:',e.message); });
   });
   nextClient.on('auth_failure', msg => { console.error('WHATSAPP EVENT: auth_failure', msg); whatsappReady=false; initializing=false; status='Oturum hatası'; lastError=String(msg); addActivity('WhatsApp oturum doğrulaması başarısız; QR yeniden okutulmalı'); });
   nextClient.on('disconnected', reason => { console.error('WHATSAPP EVENT: disconnected', reason); whatsappReady=false; initializing=false; scheduleReconnect(reason); });
