@@ -128,15 +128,45 @@ app.post('/api/assign-job', auth, async (req,res) => {
   const job=db.jobs.find(x=>x.id===req.body?.jobId);
   const driver=db.drivers[normalizePhone(req.body?.phone)];
   if(!job||!driver)return res.status(404).json({error:'İlan veya şoför bulunamadı'});
-  const now=new Date().toISOString();
-  const lead=(job.leads||[]).find(x=>x.phone===driver.phone && x.status==='BEKLIYOR');
-  if(lead) { lead.status='ATANDI';lead.assignedAt=now; }
-  job.status='ATANDI';job.assignedDriver={name:driver.name,phone:driver.phone};job.assignedAt=now;
-  driver.status='DOLU';driver.updatedAt=now;save();
-  try { if(client&&whatsappReady) await client.sendMessage(driver.phone+'@s.whatsapp.net',{text:'✅ İş sana atandı.\n\n'+job.text}); }
+  const now=new Date().toISOString(),trackToken=crypto.randomBytes(24).toString('hex');
+  const lead=(job.leads||[]).find(x=>x.phone===driver.phone);
+  if(lead){lead.status='ATANDI';lead.assignedAt=now;}
+  job.status='ATANDI';job.assignedDriver={name:driver.name,phone:driver.phone};job.assignedAt=now;job.trackToken=trackToken;
+  job.tracking={status:'ATANDI',history:[{status:'ATANDI',at:now,by:'panel'}]};
+  driver.status='DOLU';driver.updatedAt=now;driver.activeJobId=job.id;save();
+  const base=(req.get('x-forwarded-proto')||req.protocol)+'://'+req.get('host');
+  const trackUrl=base+'/driver.html?token='+trackToken;
+  try{if(client&&whatsappReady)await client.sendMessage(driver.phone+'@s.whatsapp.net',{text:'✅ İş sana atandı.\n\n'+job.text+'\n\n📍 Durum ve konum bildirimi: '+trackUrl});}
   catch(e){lastError='Atama bildirimi gönderilemedi: '+e.message;}
-  addActivity('İş şoföre atandı: '+(driver.name||driver.phone));
-  res.json({ok:true});
+  addActivity('İş şoföre atandı: '+(driver.name||driver.phone));res.json({ok:true,trackUrl});
+});
+const TRACK_STATUSES=['KABUL EDILDI','YOLA CIKTI','YOLCU ALINDI','TAMAMLANDI','IPTAL'];
+function findTrackedJob(token){return db.jobs.find(j=>j.trackToken===token);}
+app.get('/api/driver-track/:token',(req,res)=>{
+  const job=findTrackedJob(req.params.token);if(!job)return res.status(404).json({error:'Takip bağlantısı geçersiz'});
+  res.json({ok:true,job:{id:job.id,text:job.text||job.cleanText||'',origin:job.origin||'',destination:job.destination||'',price:job.price||'',status:job.tracking?.status||job.status||'ATANDI',history:job.tracking?.history||[]},driver:job.assignedDriver||{}});
+});
+app.post('/api/driver-track/:token',(req,res)=>{
+  const job=findTrackedJob(req.params.token);if(!job)return res.status(404).json({error:'Takip bağlantısı geçersiz'});
+  const status=String(req.body?.status||'').toUpperCase();if(status&&!TRACK_STATUSES.includes(status))return res.status(400).json({error:'Geçersiz durum'});
+  const now=new Date().toISOString();job.tracking=job.tracking||{status:'ATANDI',history:[]};
+  if(status){job.tracking.status=status;job.status=status;job.tracking.history.unshift({status,at:now,by:'driver'});job.tracking.history=job.tracking.history.slice(0,50);
+    const phone=normalizePhone(job.assignedDriver?.phone),driver=db.drivers[phone];
+    if(driver){driver.status=['TAMAMLANDI','IPTAL'].includes(status)?'BOŞ':'DOLU';driver.updatedAt=now;if(['TAMAMLANDI','IPTAL'].includes(status))driver.activeJobId='';}
+    addActivity('İş durumu '+status+': '+(job.assignedDriver?.name||phone));
+  }
+  const lat=Number(req.body?.lat),lng=Number(req.body?.lng);
+  if(Number.isFinite(lat)&&Number.isFinite(lng)&&Math.abs(lat)<=90&&Math.abs(lng)<=180)job.location={lat,lng,accuracy:Number(req.body?.accuracy)||null,updatedAt:now};
+  save();res.json({ok:true,status:job.tracking.status,location:job.location||null});
+});
+app.post('/api/jobs/:id/status',auth,(req,res)=>{
+  const job=db.jobs.find(x=>x.id===req.params.id),status=String(req.body?.status||'').toUpperCase();
+  if(!job)return res.status(404).json({error:'İş bulunamadı'});
+  if(!['ATANDI','KABUL EDILDI','YOLA CIKTI','YOLCU ALINDI','TAMAMLANDI','IPTAL'].includes(status))return res.status(400).json({error:'Geçersiz durum'});
+  const now=new Date().toISOString();job.status=status;job.tracking=job.tracking||{history:[]};job.tracking.status=status;job.tracking.history=job.tracking.history||[];
+  job.tracking.history.unshift({status,at:now,by:'panel'});job.tracking.history=job.tracking.history.slice(0,50);
+  const driver=db.drivers[normalizePhone(job.assignedDriver?.phone)];if(driver){driver.status=['TAMAMLANDI','IPTAL'].includes(status)?'BOŞ':'DOLU';driver.updatedAt=now;if(['TAMAMLANDI','IPTAL'].includes(status))driver.activeJobId='';}
+  addActivity('Panelden iş durumu güncellendi: '+status);save();res.json({ok:true});
 });
 
 app.post('/api/drivers', auth, (req,res) => {
