@@ -10,7 +10,7 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'change-this-password';
 const DATA_DIR = process.env.DATA_DIR || '/data';
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'dgnbt.json');
-let db = { drivers: {}, groups: {}, jobs: [], activity: [], routing: { sourceGroupIds: [], targetGroupId: '', enabled: false } };
+let db = { drivers: {}, groups: {}, jobs: [], activity: [], routing: { sourceGroupIds: [], targetGroupId: '', enabled: false }, botActive: true };
 try { if (fs.existsSync(DB_FILE)) db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch (e) { console.error('DB read:', e.message); }
 function save() { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
 let status = 'Başlatılıyor';
@@ -34,7 +34,7 @@ app.post('/api/login', (req, res) => {
 });
 app.get('/health', (req, res) => res.json({ ok: true, app: 'DGNBT', status }));
 app.get('/api/state', auth, (req, res) => res.json({
-  status, qr: qrData, client: clientInfo, lastError, routing: db.routing,
+  status, qr: qrData, client: clientInfo, lastError, routing: db.routing, botActive: db.botActive !== false, reconnectAttempts,
   drivers: Object.values(db.drivers).sort((a,b) => b.updatedAt.localeCompare(a.updatedAt)),
   groups: Object.values(db.groups).sort((a,b) => a.name.localeCompare(b.name)),
   jobs: db.jobs.slice(0,100), activity: db.activity.slice(0,100),
@@ -48,6 +48,7 @@ app.post('/api/groups/refresh', auth, async (req,res) => {
     save(); res.json({ groups: Object.keys(db.groups).length });
   } catch(e) { res.status(500).json({ error:e.message }); }
 });
+app.post('/api/control', auth, (req,res) => { const active=!!req.body?.active; db.botActive=active; save(); addActivity(active?'DGNBT botu etkinleştirildi':'DGNBT botu durduruldu'); res.json({ok:true,botActive:active}); });
 app.post('/api/routing', auth, (req,res) => { const v=req.body||{}; if(!Array.isArray(v.sourceGroupIds)||typeof v.targetGroupId!=='string') return res.status(400).json({error:'Kaynak ve hedef grup gerekli'}); db.routing={sourceGroupIds:v.sourceGroupIds.filter(x=>typeof x==='string'),targetGroupId:v.targetGroupId,enabled:!!v.enabled}; save(); addActivity('Otomatik aktarım ayarları kaydedildi'); res.json({ok:true}); });
 app.post('/api/send', auth, async (req,res) => {
   const { groupId, message } = req.body || {};
@@ -77,28 +78,51 @@ function recordDriver(phone, name, message) {
   db.drivers[key] = { ...old, phone:key, name: old.name || name || 'WhatsApp şoförü', lastMessage:message.slice(0,300), updatedAt:new Date().toISOString(), source:old.source || 'whatsapp' };
   save();
 }
+let reconnectAttempts = 0;
+let reconnectTimer = null;
+let initializing = false;
+let shuttingDown = false;
+function scheduleReconnect(reason) {
+  if (shuttingDown || reconnectTimer) return;
+  reconnectAttempts += 1;
+  const delay = Math.min(60000, 5000 * Math.pow(2, Math.min(reconnectAttempts - 1, 4)));
+  status = 'Yeniden bağlanacak';
+  lastError = String(reason || 'Bağlantı kesildi');
+  addActivity('WhatsApp bağlantısı koptu; ' + Math.round(delay/1000) + ' saniye sonra yeniden denenecek');
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    try { if (client) await client.destroy(); } catch(e) {}
+    client = null;
+    startWhatsApp();
+  }, delay);
+}
 function startWhatsApp() {
-  client = new Client({
+  if (initializing || shuttingDown) return;
+  initializing = true;
+  status = 'WhatsApp başlatılıyor';
+  const nextClient = new Client({
     authStrategy: new LocalAuth({ dataPath:path.join(DATA_DIR, 'whatsapp-session'), clientId:'dgnbt' }),
-    puppeteer: { headless:true, executablePath:process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium', args:['--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage'] }
+    puppeteer: { headless:true, executablePath:process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium', protocolTimeout:120000, args:['--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu','--no-zygote'] }
   });
-  client.on('qr', async qr => { qrData = await QRCode.toDataURL(qr); status='QR bekleniyor'; });
-  client.on('authenticated', () => { status='Kimlik doğrulandı'; qrData=null; });
-  client.on('ready', async () => {
-    status='Bağlandı'; qrData=null; clientInfo={ phone:client.info?.wid?.user || '', name:client.info?.pushname || '' }; addActivity('WhatsApp bağlantısı hazır');
+  client = nextClient;
+  nextClient.on('qr', async qr => { qrData = await QRCode.toDataURL(qr); status='QR bekleniyor'; initializing=false; });
+  nextClient.on('authenticated', () => { status='Kimlik doğrulandı'; qrData=null; });
+  nextClient.on('ready', async () => {
+    initializing=false; reconnectAttempts=0; status='Bağlandı'; qrData=null;
+    clientInfo={ phone:nextClient.info?.wid?.user || '', name:nextClient.info?.pushname || '' };
+    addActivity('WhatsApp bağlantısı hazır');
     try {
-      const chats = await client.getChats();
+      const chats = await nextClient.getChats();
       const groupChats = chats.filter(x => x.isGroup);
       for (const c of groupChats) db.groups[c.id._serialized] = { id:c.id._serialized, name:c.name || 'İsimsiz grup', participants:c.participants?.length || 0 };
-      save();
-      addActivity('WhatsApp grupları otomatik yüklendi: ' + groupChats.length);
-    } catch(e) { lastError='Grup listesi alınamadı: ' + e.message; console.error('group sync:', e.message); }
+      save(); addActivity('WhatsApp grupları otomatik yüklendi: ' + groupChats.length);
+    } catch(e) { lastError='Grup listesi alınamadı: ' + e.message; console.error('group sync:',e.message); }
   });
-  client.on('auth_failure', msg => { status='Oturum hatası'; lastError=String(msg); });
-  client.on('disconnected', reason => { status='Bağlantı kesildi'; lastError=String(reason); });
-  client.on('message', async msg => {
+  nextClient.on('auth_failure', msg => { initializing=false; status='Oturum hatası'; lastError=String(msg); addActivity('WhatsApp oturum doğrulaması başarısız; QR yeniden okutulmalı'); });
+  nextClient.on('disconnected', reason => { initializing=false; scheduleReconnect(reason); });
+  nextClient.on('message', async msg => {
     try {
-      if (msg.fromMe || msg.from.endsWith('@status')) return;
+      if (msg.fromMe || msg.from.endsWith('@status') || db.botActive === false) return;
       const isGroup = msg.from.endsWith('@g.us');
       const contact = await msg.getContact();
       const phone = isGroup ? (msg.author?.split('@')[0] || '') : (contact.number || msg.from.split('@')[0]);
@@ -114,15 +138,17 @@ function startWhatsApp() {
         const crypto = require('crypto');
         const digest = crypto.createHash('sha256').update(body.replace(/\s+/g,' ').toLocaleLowerCase('tr-TR')).digest('hex');
         if (!db.jobs.some(j => j.digest === digest)) {
-          await client.sendMessage(db.routing.targetGroupId, body);
+          await nextClient.sendMessage(db.routing.targetGroupId, body);
           db.jobs.unshift({ id:crypto.randomUUID(), digest, text:body, sourceGroupId:msg.from, sourceGroupName:chat.name || 'Grup', forwardedAt:new Date().toISOString() });
           db.jobs = db.jobs.slice(0,500);
-          addActivity('İlan Venom hedefine aktarıldı: ' + (chat.name || 'Kaynak grup'));
+          addActivity('İlan hedef gruba aktarıldı: ' + (chat.name || 'Kaynak grup'));
         } else addActivity('Tekrarlanan ilan atlandı: ' + (chat.name || 'Kaynak grup'));
       } else addActivity('Gruptan mesaj alındı: ' + (chat.name || 'Grup'));
       save();
     } catch(e) { console.error('message handler:',e.message); lastError='Mesaj işleme: '+e.message; }
   });
-  client.initialize().catch(e => { status='Başlatılamadı'; lastError=e.message; console.error(e); });
+  nextClient.initialize().catch(e => { initializing=false; status='Bağlantı hatası'; lastError=e.message; console.error('WhatsApp initialize:',e); scheduleReconnect(e.message); });
 }
 app.listen(PORT, () => { console.log('DGNBT listening on', PORT); startWhatsApp(); });
+process.on('SIGTERM', async () => { shuttingDown=true; if(reconnectTimer) clearTimeout(reconnectTimer); try { if(client) await client.destroy(); } catch(e) {} process.exit(0); });
+process.on('SIGINT', async () => { shuttingDown=true; if(reconnectTimer) clearTimeout(reconnectTimer); try { if(client) await client.destroy(); } catch(e) {} process.exit(0); });
