@@ -163,7 +163,7 @@ function startWhatsApp() {
       headless: true,
       executablePath:process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium',
       protocolTimeout:300000,
-      args:['--headless=new','--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu','--no-zygote','--disable-features=Translate,BackForwardCache']
+      args:['--headless=new','--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu','--no-zygote','--disable-background-networking','--disable-extensions','--disable-sync','--disable-default-apps','--disable-component-update','--disable-site-isolation-trials','--renderer-process-limit=1','--js-flags=--max-old-space-size=256','--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints']
     }
   });
   client = nextClient;
@@ -176,7 +176,7 @@ function startWhatsApp() {
     initializing=false; whatsappReady=true; reconnectAttempts=0; status='Bağlandı'; qrData=null;
     clientInfo={ phone:nextClient.info?.wid?.user || '', name:nextClient.info?.pushname || '' };
     addActivity('WhatsApp bağlantısı hazır');
-    setTimeout(() => syncGroups().catch(e => { lastError='Grup listesi alınamadı: ' + e.message; console.error('group sync:',e.message); }), 8000);
+    setTimeout(() => syncGroups().catch(e => { lastError='Grup listesi alınamadı: ' + e.message; console.error('group sync:',e.message); }), 20000);
   });
   nextClient.on('auth_failure', msg => { console.error('WHATSAPP EVENT: auth_failure', msg); whatsappReady=false; initializing=false; status='Oturum hatası'; lastError=String(msg); addActivity('WhatsApp oturum doğrulaması başarısız; QR yeniden okutulmalı'); });
   nextClient.on('disconnected', reason => { console.error('WHATSAPP EVENT: disconnected', reason); whatsappReady=false; initializing=false; scheduleReconnect(reason); });
