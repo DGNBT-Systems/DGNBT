@@ -32,7 +32,14 @@ function inspectDataStorage(dir, depth=0) {
   } catch(e) { result.error=e.message; }
   return result;
 }
-try { const stat=fs.statfsSync(DATA_DIR); console.log('DGNBT STORAGE:',JSON.stringify({usage:inspectDataStorage(DATA_DIR),freeBytes:stat.bavail*stat.bsize,totalBytes:stat.blocks*stat.bsize})); } catch(e) { console.error('DGNBT STORAGE INSPECT:',e.message); }
+try {
+  const stat=fs.statfsSync(DATA_DIR);
+  const sessionDir=path.join(DATA_DIR,'baileys-session');
+  const names=fs.existsSync(sessionDir)?fs.readdirSync(sessionDir):[];
+  const prefixes={};
+  for(const name of names){const prefix=name.split('-')[0];prefixes[prefix]=(prefixes[prefix]||0)+1;}
+  console.log('DGNBT STORAGE:',JSON.stringify({usage:inspectDataStorage(DATA_DIR),freeBytes:stat.bavail*stat.bsize,totalBytes:stat.blocks*stat.bsize,sessionFileSamples:names.slice(0,30),sessionPrefixes:prefixes}));
+} catch(e) { console.error('DGNBT STORAGE INSPECT:',e.message); }
 let db = { drivers: {}, groups: {}, jobs: [], activity: [], routing: { sourceGroupIds: [], targetGroupId: '', enabled: false }, botActive: true };
 try { if (fs.existsSync(DB_FILE)) db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch (e) { console.error('DB read:', e.message); }
 function save() { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
