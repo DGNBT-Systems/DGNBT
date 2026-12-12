@@ -402,12 +402,12 @@ async function handleIncomingMessage(msg, sock, generation) {
     }
   }
 
-  // "V" and "PAS" are accepted only as replies to a forwarded DGNBT job.
+  // Any driver's reply to a forwarded DGNBT job is saved as a contactable lead.
   if (db.routing?.targetGroupId === remote) {
     const quotedId = getQuotedMessageId(msg);
-    if (quotedId) {
+    if (quotedId && body && phone.length >= 10) {
       const requested = db.jobs.find(j => j.forwardedMessageId === quotedId && j.targetGroupId === remote);
-      if (requested && phone.length >= 10) {
+      if (requested) {
         const driver = db.drivers[phone] || {
           phone, name:name || 'WhatsApp şoförü', status:'BOŞ',
           source:'whatsapp', registered:true, updatedAt:now
@@ -415,44 +415,20 @@ async function handleIncomingMessage(msg, sock, generation) {
         driver.phone = phone;
         driver.name = driver.name || name || 'WhatsApp şoförü';
         driver.registered = true;
+        driver.lastMessage = body.slice(0,300);
         driver.updatedAt = now;
         db.drivers[phone] = driver;
-
-        if (/^v$/i.test(body)) {
-          requested.leads ||= [];
-          const existing = requested.leads.find(x => x.phone === phone && ['BEKLIYOR','ATANDI'].includes(x.status));
-          if (!existing) {
-            requested.leads.push({ phone, name:driver.name, status:'BEKLIYOR', createdAt:now });
-            addActivity('İş talebi alındı: ' + driver.name + ' · ' + (requested.origin || 'İlan'));
-            save();
-            try { await sock.sendMessage(remote, { text:'📥 ' + driver.name + ' talebi kaydedildi. Telefon numarası şoför listesine eklendi.' }); } catch(e) {}
-          } else {
-            try { await sock.sendMessage(remote, { text:'Bu ilan için talebin zaten kayıtlı.' }); } catch(e) {}
-          }
-          return;
+        requested.leads ||= [];
+        const existing = requested.leads.find(x => x.phone === phone && ['BEKLIYOR','ATANDI'].includes(x.status));
+        if (existing) {
+          existing.replyText = body.slice(0,500);
+          existing.lastReplyAt = now;
+        } else {
+          requested.leads.push({ phone, name:driver.name, status:'BEKLIYOR', replyText:body.slice(0,500), createdAt:now });
         }
-
-        if (/^(pas|iptal|alamam|gelemem|vazgectim|baska isi aldim)(\b|$)/i.test(normalized)) {
-          const lead = (requested.leads || []).find(x => x.phone === phone && ['BEKLIYOR','ATANDI'].includes(x.status));
-          if (lead) {
-            const wasAssigned = lead.status === 'ATANDI';
-            lead.status = 'PAS';
-            lead.cancelledAt = now;
-            if (wasAssigned) {
-              requested.status = 'BEKLIYOR';
-              requested.assignedDriver = null;
-              requested.assignedAt = null;
-              driver.status = 'BOŞ';
-            }
-            driver.updatedAt = now;
-            addActivity('Şoför PAS dedi: ' + driver.name + ' · ' + (requested.origin || 'İlan'));
-            save();
-            try { await sock.sendMessage(remote, { text:wasAssigned
-              ? '↩️ İşten vazgeçtiğin kaydedildi. İlan tekrar beklemeye alındı.'
-              : '✅ PAS yanıtın kaydedildi; bu ilan için talebin kapatıldı.' }); } catch(e) {}
-          }
-          return;
-        }
+        addActivity('İlan yanıtı alındı: ' + driver.name + ' (' + phone + ') · ' + (requested.origin || 'İlan'));
+        save();
+        return;
       }
     }
   }
@@ -475,7 +451,7 @@ async function handleIncomingMessage(msg, sock, generation) {
       const parsed = parseJob(body) || {};
       const clean = cleanJobText(body);
       const formatted = [
-        '📥 DGNBT YOLCU / İŞ İLANI AKTARIMI',
+        '📥 DGNBT İŞ BURADA',
         'Kaynak grup: ' + groupName,
         parsed.origin ? 'Çıkış: ' + parsed.origin : '',
         parsed.destination ? 'Varış: ' + parsed.destination : '',
@@ -483,7 +459,7 @@ async function handleIncomingMessage(msg, sock, generation) {
         parsed.distance ? 'Mesafe: ' + parsed.distance : '',
         parsed.vehicle ? 'Araç: ' + parsed.vehicle : '',
         '', clean,
-        '', 'İşi almak isteyen şoför ilan mesajına yanıt vererek V yazsın. Uygun değilse PAS yazsın.'
+        ''
       ].filter(Boolean).join('\n');
       try {
         const sent = await sock.sendMessage(db.routing.targetGroupId, { text:formatted });
