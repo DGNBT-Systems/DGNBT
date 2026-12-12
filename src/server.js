@@ -67,6 +67,7 @@ let reconnectAttempts = 0;
 let reconnectTimer = null;
 let groupSyncPromise = null;
 let connectionGeneration = 0;
+let liveMessagesSince = 0;
 let DisconnectReason = null;
 
 app.use(express.json({ limit: '1mb' }));
@@ -373,7 +374,9 @@ function getQuotedMessageId(message) {
 }
 
 async function handleIncomingMessage(msg, sock, generation) {
-  if (generation !== connectionGeneration || !msg?.message || msg.key?.fromMe) return;
+  if (generation !== connectionGeneration || !msg?.message || msg.key?.fromMe || !whatsappReady) return;
+  const messageTimestamp=Number(msg.messageTimestamp||0);
+  if(messageTimestamp && liveMessagesSince && messageTimestamp<liveMessagesSince)return;
   const key = msg.key || {};
   const remote = key.remoteJid || '';
   if (!remote || remote === 'status@broadcast' || remote.endsWith('@broadcast')) return;
@@ -659,6 +662,7 @@ async function startWhatsApp() {
       if (connection==='open') {
         initializing=false;
         whatsappReady=true;
+        liveMessagesSince=Math.floor(Date.now()/1000);
         reconnectAttempts=0;
         status='Bağlandı';
         qrData=null;
