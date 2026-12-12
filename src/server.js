@@ -100,13 +100,28 @@ function startWhatsApp() {
   if (initializing || shuttingDown) return;
   initializing = true;
   status = 'WhatsApp başlatılıyor';
-  const profileDir = path.join(DATA_DIR, 'whatsapp-session', 'session-dgnbt');
-  for (const lock of ['SingletonLock','SingletonCookie','SingletonSocket']) {
-    try { fs.rmSync(path.join(profileDir, lock), { force:true }); } catch(e) { console.warn('Chromium stale lock cleanup:', e.message); }
-  }
+  const authDir = path.join(DATA_DIR, 'whatsapp-session');
+  const profileDir = path.join(authDir, 'session-dgnbt');
+  // Railway may move the persistent volume between hosts. Remove only Chromium
+  // singleton/lock artifacts; keep the WhatsApp LocalAuth credentials intact.
+  try {
+    if (fs.existsSync(profileDir)) {
+      for (const name of fs.readdirSync(profileDir)) {
+        if (/^(Singleton(Lock|Cookie|Socket)|DevToolsActivePort|\.org\.chromium\.Chromium\.)/.test(name)) {
+          try { fs.rmSync(path.join(profileDir, name), { recursive:true, force:true }); }
+          catch(e) { console.warn('Chromium lock cleanup:', name, e.message); }
+        }
+      }
+    }
+  } catch(e) { console.warn('Chromium profile cleanup:', e.message); }
   const nextClient = new Client({
-    authStrategy: new LocalAuth({ dataPath:path.join(DATA_DIR, 'whatsapp-session'), clientId:'dgnbt' }),
-    puppeteer: { headless:true, executablePath:process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium', protocolTimeout:120000, args:['--headless=new','--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu','--no-zygote'] }
+    authStrategy: new LocalAuth({ dataPath:authDir, clientId:'dgnbt' }),
+    puppeteer: {
+      headless: true,
+      executablePath:process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium',
+      protocolTimeout:120000,
+      args:['--headless=new','--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu','--no-zygote','--disable-features=Translate,BackForwardCache']
+    }
   });
   client = nextClient;
   nextClient.on('qr', async qr => { qrData = await QRCode.toDataURL(qr); status='QR bekleniyor'; initializing=false; });
