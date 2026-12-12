@@ -1,0 +1,14 @@
+{
+  "name": "dgnbt",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DGNBT WhatsApp driver operations",
+  "main": "src/server.js",
+  "scripts": { "start": "node src/server.js" },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "express": "^4.21.2",
+    "qrcode": "^1.5.4",
+    "whatsapp-web.js": "^1.34.1"
+  }
+}
