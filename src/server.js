@@ -91,7 +91,7 @@ function scheduleReconnect(reason) {
   addActivity('WhatsApp bağlantısı koptu; ' + Math.round(delay/1000) + ' saniye sonra yeniden denenecek');
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
-    try { if (client) await client.destroy(); } catch(e) {}
+    try { if (client) { client.removeAllListeners('disconnected'); await client.destroy(); } } catch(e) {}
     client = null;
     startWhatsApp();
   }, delay);
