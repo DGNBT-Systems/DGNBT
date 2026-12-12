@@ -28,7 +28,7 @@ async function load(){try{const d=await api('/api/state');document.getElementByI
 document.getElementById('drivers').innerHTML=d.drivers.map(x=>'<div class="item"><b>'+esc(x.name)+'</b><div class="muted">'+esc(x.phone)+' · '+esc(x.vehicle||'Araç belirtilmedi')+'</div></div>').join('')||'Henüz şoför yok.';
 document.getElementById('groups').innerHTML=d.groups.map(x=>'<div class="item">'+esc(x.name)+' <span class="muted">('+x.participants+')</span></div>').join('')||'Henüz grup yok.';
 document.getElementById('activity').innerHTML=d.activity.map(x=>'<div class="item">'+esc(x.text)+'<div class="muted">'+new Date(x.at).toLocaleString('tr-TR')+'</div></div>').join('')||'Henüz hareket yok.';
-document.getElementById('groupSelect').innerHTML=d.groups.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>').join('')||'<option value="">Önce grupları yenile</option>';
+const groupSelect=document.getElementById('groupSelect');const previousGroupId=groupSelect.value;groupSelect.innerHTML=d.groups.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>').join('')||'<option value="">Önce grupları yenile</option>';if(d.groups.some(x=>x.id===previousGroupId)){groupSelect.value=previousGroupId}else if(!previousGroupId&&d.routing?.targetGroupId&&d.groups.some(x=>x.id===d.routing.targetGroupId)){groupSelect.value=d.routing.targetGroupId}
 document.getElementById('targetGroup').innerHTML='<option value="">Hedef grubu seç</option>'+d.groups.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>').join('');
 document.getElementById('targetGroup').value=d.routing?.targetGroupId||'';
 document.getElementById('autoEnabled').checked=!!d.routing?.enabled;
