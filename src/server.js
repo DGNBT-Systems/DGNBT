@@ -100,9 +100,13 @@ function startWhatsApp() {
   if (initializing || shuttingDown) return;
   initializing = true;
   status = 'WhatsApp başlatılıyor';
+  const profileDir = path.join(DATA_DIR, 'whatsapp-session', 'session-dgnbt');
+  for (const lock of ['SingletonLock','SingletonCookie','SingletonSocket']) {
+    try { fs.rmSync(path.join(profileDir, lock), { force:true }); } catch(e) { console.warn('Chromium stale lock cleanup:', e.message); }
+  }
   const nextClient = new Client({
     authStrategy: new LocalAuth({ dataPath:path.join(DATA_DIR, 'whatsapp-session'), clientId:'dgnbt' }),
-    puppeteer: { headless:true, executablePath:process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium', protocolTimeout:120000, args:['--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu','--no-zygote'] }
+    puppeteer: { headless:true, executablePath:process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium', protocolTimeout:120000, args:['--headless=new','--no-sandbox','--disable-setuid-sandbox','--disable-dev-shm-usage','--disable-gpu','--no-zygote'] }
   });
   client = nextClient;
   nextClient.on('qr', async qr => { qrData = await QRCode.toDataURL(qr); status='QR bekleniyor'; initializing=false; });
