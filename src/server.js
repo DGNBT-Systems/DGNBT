@@ -87,10 +87,11 @@ app.get('/health', (req, res) => res.json({ ok: true, app: 'DGNBT', status }));
 app.get('/api/state', auth, (req, res) => res.json({
   status, qr: qrData, client: clientInfo, lastError, routing: db.routing, botActive: db.botActive !== false, reconnectAttempts,
   drivers: Object.values(db.drivers).sort((a,b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
+  passengers: Object.values(db.passengers || {}).sort((a,b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')),
   groups: Object.values(db.groups).sort((a,b) => a.name.localeCompare(b.name)),
   jobs: db.jobs.slice(0,100), activity: db.activity.slice(0,100),
   driverStats: Object.values(db.drivers).map(d=>{const assigned=db.jobs.filter(j=>normalizePhone(j.assignedDriver?.phone)===normalizePhone(d.phone));return {phone:d.phone,assigned:assigned.length,completed:assigned.filter(j=>(j.tracking?.status||j.status)==='TAMAMLANDI').length,cancelled:assigned.filter(j=>(j.tracking?.status||j.status)==='IPTAL').length,active:assigned.filter(j=>!['TAMAMLANDI','IPTAL'].includes(j.tracking?.status||j.status)).length};}),
-  counts: { drivers: Object.keys(db.drivers).length, groups: Object.keys(db.groups).length, jobs: db.jobs.length }
+  counts: { drivers: Object.keys(db.drivers).length, passengers: Object.keys(db.passengers || {}).length, groups: Object.keys(db.groups).length, jobs: db.jobs.length }
 }));
 app.post('/api/groups/refresh', auth, async (req,res) => {
   if (!client || !whatsappReady) return res.status(409).json({ error: 'WhatsApp bağlı değil' });
@@ -181,6 +182,31 @@ app.post('/api/drivers', auth, (req,res) => {
   const old=db.drivers[key]||{};
   db.drivers[key] = { ...old, phone:key, name:name || old.name || 'İsimsiz şoför', vehicle:vehicle ?? old.vehicle ?? '', note:note ?? old.note ?? '', district:district ?? old.district ?? '', updatedAt:new Date().toISOString(), source:old.source || 'panel' };
   save(); res.json({ ok:true, driver:db.drivers[key] });
+});
+app.post('/api/passengers', auth, (req,res) => {
+  const {phone,name,note}=req.body||{},key=normalizePhone(phone);
+  if(key.length<10)return res.status(400).json({error:'Geçerli yolcu telefon numarası gerekli'});
+  db.passengers=db.passengers||{};
+  const old=db.passengers[key]||{};
+  db.passengers[key]={...old,phone:key,name:String(name||old.name||'İsimsiz yolcu').trim(),note:String(note??old.note??'').trim(),createdAt:old.createdAt||new Date().toISOString(),updatedAt:new Date().toISOString(),source:old.source||'panel'};
+  save();res.json({ok:true,passenger:db.passengers[key]});
+});
+app.put('/api/passengers/:phone', auth, (req,res) => {
+  const key=normalizePhone(req.params.phone),old=(db.passengers||{})[key];
+  if(!old)return res.status(404).json({error:'Yolcu bulunamadı'});
+  const {name,note}=req.body||{};
+  db.passengers[key]={...old,name:name??old.name,note:note??old.note,updatedAt:new Date().toISOString()};
+  save();res.json({ok:true,passenger:db.passengers[key]});
+});
+app.post('/api/jobs/:id/passenger', auth, (req,res) => {
+  const job=db.jobs.find(x=>x.id===req.params.id),key=normalizePhone(req.body?.phone);
+  const passenger=(db.passengers||{})[key];
+  if(!job)return res.status(404).json({error:'İş bulunamadı'});
+  if(!passenger)return res.status(404).json({error:'Kayıtlı yolcu bulunamadı'});
+  job.passenger={name:passenger.name,phone:passenger.phone};
+  passenger.updatedAt=new Date().toISOString();
+  save();addActivity('Yolcu işe bağlandı: '+passenger.name+' · '+(job.origin||'')+' → '+(job.destination||''));
+  res.json({ok:true,passenger:job.passenger});
 });
 app.put('/api/drivers/:phone', auth, (req,res) => {
   const key=normalizePhone(req.params.phone),old=db.drivers[key];
