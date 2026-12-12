@@ -101,7 +101,7 @@ app.post('/api/assign-job', auth, async (req,res) => {
   if(!job||!driver)return res.status(404).json({error:'İlan veya şoför bulunamadı'});
   job.status='ATANDI';job.assignedDriver={name:driver.name,phone:driver.phone};job.assignedAt=new Date().toISOString();
   driver.status='DOLU';driver.updatedAt=new Date().toISOString();save();
-  try { if(client&&whatsappReady) await client.sendMessage(driver.phone+'@s.whatsapp.net',{text:'✅ İş sana atandı.\\n\\n'+job.text}); }
+  try { if(client&&whatsappReady) await client.sendMessage(driver.phone+'@s.whatsapp.net',{text:'✅ İş sana atandı.\n\n'+job.text}); }
   catch(e){lastError='Atama bildirimi gönderilemedi: '+e.message;}
   addActivity('İş şoföre atandı: '+(driver.name||driver.phone));
   res.json({ok:true});
@@ -252,7 +252,7 @@ function jidPhone(jid) {
   if (!jid || typeof jid !== 'string') return '';
   return normalizePhone(jid.split('@')[0].split(':')[0]);
 }
-async function handleIncomingMessage(msg, sock, generation) {
+async async function handleIncomingMessage(msg, sock, generation) {
   if (generation !== connectionGeneration || !msg?.message || msg.key?.fromMe) return;
   const key=msg.key || {};
   const remote=key.remoteJid || '';
@@ -284,6 +284,21 @@ async function handleIncomingMessage(msg, sock, generation) {
     db.groups[remote]={id:remote,name:groupName,participants:0};
     save();
   }
+  if (db.routing?.targetGroupId === remote && /^v$/i.test(body)) {
+    const wrapped=unwrapMessage(msg.message);
+    const quotedId=wrapped.extendedTextMessage?.contextInfo?.stanzaId || wrapped.imageMessage?.contextInfo?.stanzaId || wrapped.videoMessage?.contextInfo?.stanzaId || wrapped.documentMessage?.contextInfo?.stanzaId;
+    const requested=db.jobs.find(j=>j.forwardedMessageId===quotedId && j.targetGroupId===remote);
+    if(requested && phone.length>=10){
+      requested.leads ||= [];
+      if(!requested.leads.some(x=>x.phone===phone && x.status==='BEKLIYOR')){
+        requested.leads.push({phone,name:name||phone,status:'BEKLIYOR',createdAt:new Date().toISOString()});
+        addActivity('İş talebi alındı: '+(name||phone)+' · '+(requested.origin||'İlan'));
+        try{await sock.sendMessage(remote,{text:'📥 '+(name||'Şoför')+' talebi kaydedildi. Yönetici atama yapacak.'});}catch(e){}
+        save();
+      }
+    }
+    return;
+  }
   const selected=db.routing?.enabled && db.routing.sourceGroupIds.includes(remote);
   if (selected && isJobPost(body) && db.routing.targetGroupId) {
     const digest=jobFingerprint(body);
@@ -307,7 +322,7 @@ async function handleIncomingMessage(msg, sock, generation) {
       const origin=job.origin;
       for(const driver of Object.values(db.drivers)){
         if(driver.status==='BOŞ'&&districtMatches(origin,driver.district||driver.districtKey)&&!job.notifiedDriverPhones.includes(driver.phone)){
-          try{await sock.sendMessage(driver.phone+'@s.whatsapp.net',{text:'📍 BÖLGENE UYGUN İŞ\\n'+formatted+'\\n\\nİlgileniyorsan ilan mesajına V diye yanıt ver.'});job.notifiedDriverPhones.push(driver.phone);}
+          try{await sock.sendMessage(driver.phone+'@s.whatsapp.net',{text:'📍 BÖLGENE UYGUN İŞ\n'+formatted+'\n\nİlgileniyorsan ilan mesajına V diye yanıt ver.'});job.notifiedDriverPhones.push(driver.phone);}
           catch(e){console.error('Driver job notification:',e.message);}
         }
       }
