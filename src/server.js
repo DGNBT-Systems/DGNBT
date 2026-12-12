@@ -83,7 +83,16 @@ function startWhatsApp() {
   });
   client.on('qr', async qr => { qrData = await QRCode.toDataURL(qr); status='QR bekleniyor'; });
   client.on('authenticated', () => { status='Kimlik doğrulandı'; qrData=null; });
-  client.on('ready', () => { status='Bağlandı'; qrData=null; clientInfo={ phone:client.info?.wid?.user || '', name:client.info?.pushname || '' }; addActivity('WhatsApp bağlantısı hazır'); });
+  client.on('ready', async () => {
+    status='Bağlandı'; qrData=null; clientInfo={ phone:client.info?.wid?.user || '', name:client.info?.pushname || '' }; addActivity('WhatsApp bağlantısı hazır');
+    try {
+      const chats = await client.getChats();
+      const groupChats = chats.filter(x => x.isGroup);
+      for (const c of groupChats) db.groups[c.id._serialized] = { id:c.id._serialized, name:c.name || 'İsimsiz grup', participants:c.participants?.length || 0 };
+      save();
+      addActivity('WhatsApp grupları otomatik yüklendi: ' + groupChats.length);
+    } catch(e) { lastError='Grup listesi alınamadı: ' + e.message; console.error('group sync:', e.message); }
+  });
   client.on('auth_failure', msg => { status='Oturum hatası'; lastError=String(msg); });
   client.on('disconnected', reason => { status='Bağlantı kesildi'; lastError=String(reason); });
   client.on('message', async msg => {
