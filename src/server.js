@@ -615,11 +615,16 @@ async function startWhatsApp() {
     const keyTypes=['app-state-sync-key','app-state-sync-version','sender-key-memory','device-list','identity','sender-key','pre-key','session','message','lid','tctoken'];
     const keyMap=new Map();
     if(fs.existsSync(authJournal)){
-      const journal=fs.readFileSync(authJournal,'utf8');
-      for(const line of journal.split('\n')){
+      // Stream the append-only journal: reading/splitting the entire file can exhaust Node's heap.
+      const input=fs.createReadStream(authJournal,{encoding:'utf8'});
+      const lines=require('readline').createInterface({input,crlfDelay:Infinity});
+      let badRows=0;
+      for await (const line of lines){
         if(!line)continue;
-        try{const item=JSON.parse(line,BufferJSON.reviver);if(item.d)keyMap.delete(item.f);else keyMap.set(item.f,item.v);}catch(e){console.error('Auth journal row skipped:',e.message);}
+        try{const item=JSON.parse(line,BufferJSON.reviver);if(item.d)keyMap.delete(item.f);else keyMap.set(item.f,item.v);}
+        catch(e){badRows++;if(badRows<=5)console.error('Auth journal row skipped:',e.message);}
       }
+      console.log('Auth journal loaded:',JSON.stringify({keys:keyMap.size,badRows}));
     }
     const credsPath=path.join(authDir,'creds.json');
     let creds=fs.existsSync(credsPath)?JSON.parse(fs.readFileSync(credsPath,'utf8'),BufferJSON.reviver):baileys.initAuthCreds();
@@ -646,6 +651,22 @@ async function startWhatsApp() {
       fs.fsyncSync(journalFd);
     } finally {fs.closeSync(journalFd);}
     if(migrated)console.log('Baileys auth keys safely migrated to compact journal:',migrated);
+    // Compact the journal after recovery/migration so repeated key updates cannot grow it without bound.
+    let journalBytes=0;
+    const compactAuthJournal=()=>{
+      const compactPath=authJournal+'.compact';
+      const compactFd=fs.openSync(compactPath,'w');
+      try{
+        for(const [file,value] of keyMap){
+          fs.writeSync(compactFd,JSON.stringify({f:file,v:value},BufferJSON.replacer)+'\n');
+        }
+        fs.fsyncSync(compactFd);
+      } finally {fs.closeSync(compactFd);}
+      fs.renameSync(compactPath,authJournal);
+      journalBytes=fs.statSync(authJournal).size;
+    };
+    compactAuthJournal();
+    console.log('Auth journal compacted:',JSON.stringify({keys:keyMap.size,bytes:journalBytes}));
     const state={creds,keys:{
       get:async(type,ids)=>{
         const result={};
@@ -664,7 +685,12 @@ async function startWhatsApp() {
             else{keyMap.set(file,value);rows.push(JSON.stringify({f:file,v:value},BufferJSON.replacer));}
           }
         }
-        if(rows.length)fs.appendFileSync(authJournal,rows.join('\n')+'\n');
+        if(rows.length){
+          const payload=rows.join('\n')+'\n';
+          fs.appendFileSync(authJournal,payload);
+          journalBytes+=Buffer.byteLength(payload);
+          if(journalBytes>8*1024*1024)compactAuthJournal();
+        }
       }
     }};
     const saveCreds=()=>{
