@@ -623,14 +623,38 @@ async function startWhatsApp() {
     // gzip backup to Railway Object Storage; only then reclaim the full volume.
     const s3Ready=!!(process.env.DGNBT_S3_ENDPOINT&&process.env.DGNBT_S3_BUCKET&&process.env.DGNBT_S3_ACCESS_KEY_ID&&process.env.DGNBT_S3_SECRET_ACCESS_KEY);
     const makeS3=()=>{const {S3Client}=require('@aws-sdk/client-s3');return new S3Client({region:process.env.DGNBT_S3_REGION||'auto',endpoint:process.env.DGNBT_S3_ENDPOINT,forcePathStyle:false,credentials:{accessKeyId:process.env.DGNBT_S3_ACCESS_KEY_ID,secretAccessKey:process.env.DGNBT_S3_SECRET_ACCESS_KEY}});};
-    if(!fs.existsSync(authJournal)&&!fs.existsSync(compressedJournal)&&fs.existsSync(backupPointer)&&s3Ready){
+    const backupKey='backups/baileys-keys-current.ndjson.gz';
+    const {S3Client,GetObjectCommand,PutObjectCommand}=require('@aws-sdk/client-s3');
+    const restoreCompressed=async()=>{
+      const obj=await makeS3().send(new GetObjectCommand({Bucket:process.env.DGNBT_S3_BUCKET,Key:backupKey}));
+      await pipeline(obj.Body,fs.createWriteStream(compressedJournal));
+      console.log('Auth journal restored from object-storage backup');
+    };
+    if(!fs.existsSync(authJournal)&&!fs.existsSync(compressedJournal)&&s3Ready){
+      try{await restoreCompressed();}catch(e){console.error('Auth journal backup restore failed:',e.message);}
+    }
+    if(fs.existsSync(compressedJournal)){
+      journalFile=compressedJournal;journalGzip=true;
+      if(fs.existsSync(authJournal)){try{fs.unlinkSync(authJournal);console.log('Removed raw journal after compressed copy was present');}catch(e){}}
+    } else if(fs.existsSync(authJournal)&&s3Ready){
       try{
-        const {GetObjectCommand}=require('@aws-sdk/client-s3');
-        const saved=JSON.parse(fs.readFileSync(backupPointer,'utf8'));
-        const obj=await makeS3().send(new GetObjectCommand({Bucket:process.env.DGNBT_S3_BUCKET,Key:saved.key}));
-        await pipeline(obj.Body,fs.createWriteStream(compressedJournal));
-        console.log('Auth journal restored from verified object-storage backup');
-      }catch(e){console.error('Auth journal backup restore failed:',e.message);}
+        const clientS3=makeS3();
+        const compressedStream=fs.createReadStream(authJournal).pipe(zlib.createGzip({level:9}));
+        const {Upload}=require('@aws-sdk/lib-storage');
+        const upload=new Upload({client:clientS3,params:{Bucket:process.env.DGNBT_S3_BUCKET,Key:backupKey,Body:compressedStream,ContentType:'application/gzip'},queueSize:2,partSize:8*1024*1024});
+        await upload.done();
+        console.log('Auth journal backup uploaded to object storage');
+        // The complete remote backup is durable before the full local file is removed.
+        fs.unlinkSync(authJournal);
+        await restoreCompressed();
+        journalFile=compressedJournal;journalGzip=true;
+        console.log('Auth journal compacted safely:',JSON.stringify({compressedBytes:fs.statSync(compressedJournal).size,backupKey}));
+      }catch(e){
+        console.error('Auth journal compression/backup failed:',e.message);
+        if(!fs.existsSync(authJournal)&&!fs.existsSync(compressedJournal)){
+          try{await restoreCompressed();journalFile=compressedJournal;journalGzip=true;}catch(re){console.error('Auth journal recovery failed:',re.message);}
+        }
+      }
     }
     if(fs.existsSync(compressedJournal)){
       journalFile=compressedJournal;journalGzip=true;
