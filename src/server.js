@@ -610,6 +610,18 @@ async function startWhatsApp() {
     DisconnectReason=baileys.DisconnectReason;
     const authDir=path.join(DATA_DIR,'baileys-session');
     const authJournal=path.join(DATA_DIR,'baileys-keys.ndjson');
+    // Remove only the incomplete temporary file created by our failed compaction.
+    // Never touch creds.json, the auth journal, or the Baileys session directory.
+    try {
+      const staleCompact=authJournal+'.compact';
+      if(fs.existsSync(staleCompact)){
+        const st=fs.lstatSync(staleCompact);
+        if(st.isFile() && !st.isSymbolicLink()){
+          fs.unlinkSync(staleCompact);
+          console.warn('Removed incomplete auth-journal compaction temp file');
+        }
+      }
+    } catch(e) { console.error('Could not remove stale compaction temp:',e.message); }
     fs.mkdirSync(authDir,{recursive:true});
     const BufferJSON=baileys.BufferJSON;
     const keyTypes=['app-state-sync-key','app-state-sync-version','sender-key-memory','device-list','identity','sender-key','pre-key','session','message','lid','tctoken'];
@@ -651,22 +663,10 @@ async function startWhatsApp() {
       fs.fsyncSync(journalFd);
     } finally {fs.closeSync(journalFd);}
     if(migrated)console.log('Baileys auth keys safely migrated to compact journal:',migrated);
-    // Compact the journal after recovery/migration so repeated key updates cannot grow it without bound.
-    let journalBytes=0;
-    const compactAuthJournal=()=>{
-      const compactPath=authJournal+'.compact';
-      const compactFd=fs.openSync(compactPath,'w');
-      try{
-        for(const [file,value] of keyMap){
-          fs.writeSync(compactFd,JSON.stringify({f:file,v:value},BufferJSON.replacer)+'\n');
-        }
-        fs.fsyncSync(compactFd);
-      } finally {fs.closeSync(compactFd);}
-      fs.renameSync(compactPath,authJournal);
-      journalBytes=fs.statSync(authJournal).size;
-    };
-    compactAuthJournal();
-    console.log('Auth journal compacted:',JSON.stringify({keys:keyMap.size,bytes:journalBytes}));
+    // Keep the existing append-only journal in place. Rewriting a 350MB journal
+    // needs extra volume space and previously exhausted the 450MB persistent volume.
+    const journalBytes=fs.existsSync(authJournal)?fs.statSync(authJournal).size:0;
+    console.log('Auth journal retained without compaction:',JSON.stringify({keys:keyMap.size,bytes:journalBytes}));
     const state={creds,keys:{
       get:async(type,ids)=>{
         const result={};
@@ -688,8 +688,6 @@ async function startWhatsApp() {
         if(rows.length){
           const payload=rows.join('\n')+'\n';
           fs.appendFileSync(authJournal,payload);
-          journalBytes+=Buffer.byteLength(payload);
-          if(journalBytes>8*1024*1024)compactAuthJournal();
         }
       }
     }};
