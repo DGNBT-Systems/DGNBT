@@ -278,6 +278,25 @@ async function syncGroups() {
     ]).finally(() => clearTimeout(timeout));
     const list = Object.values(groups || {});
     for (const group of list) upsertGroup(group);
+
+    // Resolve the previously agreed Venom destination by its exact group name.
+    // Keep source groups explicitly selected by the admin; never auto-select all groups.
+    if (!db.routing?.targetGroupId) {
+      const venomGroup = Object.values(db.groups).find(group => normalizeText(group.name) === 'venom');
+      if (venomGroup) {
+        db.routing = {
+          ...(db.routing || {}),
+          sourceGroupIds: (db.routing?.sourceGroupIds || []).filter(id => id !== venomGroup.id),
+          targetGroupId: venomGroup.id,
+          enabled: false
+        };
+        addActivity('Hedef grup otomatik bulundu: Venom');
+        console.log('ROUTING TARGET RESOLVED:', JSON.stringify({name:venomGroup.name,id:venomGroup.id}));
+      }
+    }
+    if (db.routing?.targetGroupId) {
+      db.routing.sourceGroupIds = (db.routing.sourceGroupIds || []).filter(id => id !== db.routing.targetGroupId);
+    }
     save();
     addActivity('WhatsApp grupları eşitlendi: ' + list.length);
     console.log('GROUP SYNC: tamamlandı', list.length);
