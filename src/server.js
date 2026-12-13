@@ -656,42 +656,10 @@ async function startWhatsApp() {
         }
       }
     }
-    if(fs.existsSync(compressedJournal)){
-      journalFile=compressedJournal;journalGzip=true;
-      if(fs.existsSync(authJournal)){try{fs.unlinkSync(authJournal);console.log('Removed raw journal after compressed copy was present');}catch(e){}}
-    } else if(fs.existsSync(authJournal)&&s3Ready){
-      const temp=path.join('/tmp','dgnbt-auth-'+process.pid+'.ndjson.gz');
-      try{
-        await pipeline(fs.createReadStream(authJournal),zlib.createGzip({level:9}),fs.createWriteStream(temp));
-        const {PutObjectCommand}=require('@aws-sdk/client-s3');
-        const key='backups/baileys-keys-'+Date.now()+'.ndjson.gz';
-        const stat=fs.statSync(temp);
-        await makeS3().send(new PutObjectCommand({Bucket:process.env.DGNBT_S3_BUCKET,Key:key,Body:fs.createReadStream(temp),ContentLength:stat.size,ContentType:'application/gzip'}));
-        fs.writeFileSync(backupPointer,JSON.stringify({key,bytes:stat.size,createdAt:new Date().toISOString()}));
-        fs.unlinkSync(authJournal);
-        fs.copyFileSync(temp,compressedJournal);
-        fs.unlinkSync(temp);
-        journalFile=compressedJournal;journalGzip=true;
-        console.log('Auth journal compressed and backed up:',JSON.stringify({originalBytes:stat.size?fs.existsSync(authJournal)?fs.statSync(authJournal).size:0:0,compressedBytes:fs.statSync(compressedJournal).size,backupKey:key}));
-      }catch(e){
-        try{if(fs.existsSync(temp))fs.unlinkSync(temp);}catch(_){}
-        console.error('Auth journal compression/backup failed:',e.message);
-        if(!fs.existsSync(authJournal)&&fs.existsSync(backupPointer)){
-          try{
-            const {GetObjectCommand}=require('@aws-sdk/client-s3');
-            const saved=JSON.parse(fs.readFileSync(backupPointer,'utf8'));
-            const obj=await makeS3().send(new GetObjectCommand({Bucket:process.env.DGNBT_S3_BUCKET,Key:saved.key}));
-            await pipeline(obj.Body,fs.createWriteStream(compressedJournal));
-            journalFile=compressedJournal;journalGzip=true;
-            console.log('Auth journal recovered from object-storage backup after local migration error');
-          }catch(re){console.error('Auth journal recovery failed:',re.message);}
-        }
-      }
-    }
     const BufferJSON=baileys.BufferJSON;
     const keyTypes=['app-state-sync-key','app-state-sync-version','sender-key-memory','device-list','identity','sender-key','pre-key','session','message','lid','tctoken'];
     const keyMap=new Map();
-    if(fs.existsSync(authJournal)){
+    if(fs.existsSync(journalFile)){
       // Stream the append-only journal: reading/splitting the entire file can exhaust Node's heap.
       const rawInput=fs.createReadStream(journalFile);
       const decodedInput=journalGzip?rawInput.pipe(zlib.createGunzip()):rawInput;
