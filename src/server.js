@@ -2,6 +2,8 @@ const express = require('express');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const zlib = require('zlib');
+const { pipeline } = require('stream/promises');
 const QRCode = require('qrcode');
 const pino = require('pino');
 
@@ -279,24 +281,6 @@ async function syncGroups() {
     const list = Object.values(groups || {});
     for (const group of list) upsertGroup(group);
 
-    // Resolve the previously agreed Venom destination by its exact group name.
-    // Keep source groups explicitly selected by the admin; never auto-select all groups.
-    if (!db.routing?.targetGroupId) {
-      const venomGroup = Object.values(db.groups).find(group => normalizeText(group.name) === 'venom');
-      if (venomGroup) {
-        db.routing = {
-          ...(db.routing || {}),
-          sourceGroupIds: (db.routing?.sourceGroupIds || []).filter(id => id !== venomGroup.id),
-          targetGroupId: venomGroup.id,
-          enabled: false
-        };
-        addActivity('Hedef grup otomatik bulundu: Venom');
-        console.log('ROUTING TARGET RESOLVED:', JSON.stringify({name:venomGroup.name,id:venomGroup.id}));
-      }
-    }
-    if (db.routing?.targetGroupId) {
-      db.routing.sourceGroupIds = (db.routing.sourceGroupIds || []).filter(id => id !== db.routing.targetGroupId);
-    }
     save();
     addActivity('WhatsApp grupları eşitlendi: ' + list.length);
     console.log('GROUP SYNC: tamamlandı', list.length);
@@ -629,26 +613,65 @@ async function startWhatsApp() {
     DisconnectReason=baileys.DisconnectReason;
     const authDir=path.join(DATA_DIR,'baileys-session');
     const authJournal=path.join(DATA_DIR,'baileys-keys.ndjson');
-    // Remove only the incomplete temporary file created by our failed compaction.
-    // Never touch creds.json, the auth journal, or the Baileys session directory.
-    try {
-      const staleCompact=authJournal+'.compact';
-      if(fs.existsSync(staleCompact)){
-        const st=fs.lstatSync(staleCompact);
-        if(st.isFile() && !st.isSymbolicLink()){
-          fs.unlinkSync(staleCompact);
-          console.warn('Removed incomplete auth-journal compaction temp file');
+    const compressedJournal=authJournal+'.gz';
+    const backupPointer=path.join(DATA_DIR,'baileys-keys-backup.json');
+    let journalFile=authJournal;
+    let journalGzip=false;
+    fs.mkdirSync(authDir,{recursive:true});
+
+    // Compress the oversized append-only auth journal. First upload a verified
+    // gzip backup to Railway Object Storage; only then reclaim the full volume.
+    const s3Ready=!!(process.env.DGNBT_S3_ENDPOINT&&process.env.DGNBT_S3_BUCKET&&process.env.DGNBT_S3_ACCESS_KEY_ID&&process.env.DGNBT_S3_SECRET_ACCESS_KEY);
+    const makeS3=()=>{const {S3Client}=require('@aws-sdk/client-s3');return new S3Client({region:process.env.DGNBT_S3_REGION||'auto',endpoint:process.env.DGNBT_S3_ENDPOINT,forcePathStyle:false,credentials:{accessKeyId:process.env.DGNBT_S3_ACCESS_KEY_ID,secretAccessKey:process.env.DGNBT_S3_SECRET_ACCESS_KEY}});};
+    if(!fs.existsSync(authJournal)&&!fs.existsSync(compressedJournal)&&fs.existsSync(backupPointer)&&s3Ready){
+      try{
+        const {GetObjectCommand}=require('@aws-sdk/client-s3');
+        const saved=JSON.parse(fs.readFileSync(backupPointer,'utf8'));
+        const obj=await makeS3().send(new GetObjectCommand({Bucket:process.env.DGNBT_S3_BUCKET,Key:saved.key}));
+        await pipeline(obj.Body,fs.createWriteStream(compressedJournal));
+        console.log('Auth journal restored from verified object-storage backup');
+      }catch(e){console.error('Auth journal backup restore failed:',e.message);}
+    }
+    if(fs.existsSync(compressedJournal)){
+      journalFile=compressedJournal;journalGzip=true;
+      if(fs.existsSync(authJournal)){try{fs.unlinkSync(authJournal);console.log('Removed raw journal after compressed copy was present');}catch(e){}}
+    } else if(fs.existsSync(authJournal)&&s3Ready){
+      const temp=path.join('/tmp','dgnbt-auth-'+process.pid+'.ndjson.gz');
+      try{
+        await pipeline(fs.createReadStream(authJournal),zlib.createGzip({level:9}),fs.createWriteStream(temp));
+        const {PutObjectCommand}=require('@aws-sdk/client-s3');
+        const key='backups/baileys-keys-'+Date.now()+'.ndjson.gz';
+        const stat=fs.statSync(temp);
+        await makeS3().send(new PutObjectCommand({Bucket:process.env.DGNBT_S3_BUCKET,Key:key,Body:fs.createReadStream(temp),ContentLength:stat.size,ContentType:'application/gzip'}));
+        fs.writeFileSync(backupPointer,JSON.stringify({key,bytes:stat.size,createdAt:new Date().toISOString()}));
+        fs.unlinkSync(authJournal);
+        fs.copyFileSync(temp,compressedJournal);
+        fs.unlinkSync(temp);
+        journalFile=compressedJournal;journalGzip=true;
+        console.log('Auth journal compressed and backed up:',JSON.stringify({originalBytes:stat.size?fs.existsSync(authJournal)?fs.statSync(authJournal).size:0:0,compressedBytes:fs.statSync(compressedJournal).size,backupKey:key}));
+      }catch(e){
+        try{if(fs.existsSync(temp))fs.unlinkSync(temp);}catch(_){}
+        console.error('Auth journal compression/backup failed:',e.message);
+        if(!fs.existsSync(authJournal)&&fs.existsSync(backupPointer)){
+          try{
+            const {GetObjectCommand}=require('@aws-sdk/client-s3');
+            const saved=JSON.parse(fs.readFileSync(backupPointer,'utf8'));
+            const obj=await makeS3().send(new GetObjectCommand({Bucket:process.env.DGNBT_S3_BUCKET,Key:saved.key}));
+            await pipeline(obj.Body,fs.createWriteStream(compressedJournal));
+            journalFile=compressedJournal;journalGzip=true;
+            console.log('Auth journal recovered from object-storage backup after local migration error');
+          }catch(re){console.error('Auth journal recovery failed:',re.message);}
         }
       }
-    } catch(e) { console.error('Could not remove stale compaction temp:',e.message); }
-    fs.mkdirSync(authDir,{recursive:true});
+    }
     const BufferJSON=baileys.BufferJSON;
     const keyTypes=['app-state-sync-key','app-state-sync-version','sender-key-memory','device-list','identity','sender-key','pre-key','session','message','lid','tctoken'];
     const keyMap=new Map();
     if(fs.existsSync(authJournal)){
       // Stream the append-only journal: reading/splitting the entire file can exhaust Node's heap.
-      const input=fs.createReadStream(authJournal,{encoding:'utf8'});
-      const lines=require('readline').createInterface({input,crlfDelay:Infinity});
+      const rawInput=fs.createReadStream(journalFile);
+      const decodedInput=journalGzip?rawInput.pipe(zlib.createGunzip()):rawInput;
+      const lines=require('readline').createInterface({input:decodedInput,crlfDelay:Infinity});
       let badRows=0;
       for await (const line of lines){
         if(!line)continue;
@@ -663,7 +686,8 @@ async function startWhatsApp() {
     for(const stale of ['creds.json.bak','creds.json.tmp']){try{fs.unlinkSync(path.join(authDir,stale));}catch(e){}}
     const authFiles=fs.readdirSync(authDir).filter(name=>name.endsWith('.json')&&!['creds.json'].includes(name));
     let migrated=0;
-    const journalFd=fs.openSync(authJournal,'a');
+    const journalFd=journalGzip?null:fs.openSync(journalFile,'a');
+    const migrationRows=[];
     try{
       for(const name of authFiles){
         const stem=name.slice(0,-5);
@@ -673,19 +697,20 @@ async function startWhatsApp() {
         let value;
         try{value=JSON.parse(fs.readFileSync(path.join(authDir,name),'utf8'),BufferJSON.reviver);}catch(e){console.error('Auth key could not be read:',name,e.message);continue;}
         const row=JSON.stringify({f:name,v:value},BufferJSON.replacer)+'\n';
-        fs.writeSync(journalFd,row);
+        if(journalGzip)migrationRows.push(row);else fs.writeSync(journalFd,row);
         keyMap.set(name,value);
         try{fs.unlinkSync(path.join(authDir,name));}catch(e){}
         migrated++;
-        if(migrated%1000===0)fs.fsyncSync(journalFd);
+        if(!journalGzip&&migrated%1000===0)fs.fsyncSync(journalFd);
       }
-      fs.fsyncSync(journalFd);
-    } finally {fs.closeSync(journalFd);}
+      if(journalGzip&&migrationRows.length)fs.appendFileSync(journalFile,zlib.gzipSync(migrationRows.join('')));
+      if(journalFd!==null)fs.fsyncSync(journalFd);
+    } finally {if(journalFd!==null)fs.closeSync(journalFd);}
     if(migrated)console.log('Baileys auth keys safely migrated to compact journal:',migrated);
     // Keep the existing append-only journal in place. Rewriting a 350MB journal
     // needs extra volume space and previously exhausted the 450MB persistent volume.
-    const journalBytes=fs.existsSync(authJournal)?fs.statSync(authJournal).size:0;
-    console.log('Auth journal retained without compaction:',JSON.stringify({keys:keyMap.size,bytes:journalBytes}));
+    const journalBytes=fs.existsSync(journalFile)?fs.statSync(journalFile).size:0;
+    console.log('Auth journal ready:',JSON.stringify({keys:keyMap.size,bytes:journalBytes,compressed:journalGzip}));
     const state={creds,keys:{
       get:async(type,ids)=>{
         const result={};
@@ -706,7 +731,7 @@ async function startWhatsApp() {
         }
         if(rows.length){
           const payload=rows.join('\n')+'\n';
-          fs.appendFileSync(authJournal,payload);
+          fs.appendFileSync(journalFile,journalGzip?zlib.gzipSync(payload):payload);
         }
       }
     }};
