@@ -115,8 +115,11 @@ app.post('/api/control', auth, (req,res) => {
 app.post('/api/routing', auth, (req,res) => {
   const v=req.body||{};
   if(!Array.isArray(v.sourceGroupIds)||typeof v.targetGroupId!=='string') return res.status(400).json({error:'Kaynak ve hedef grup gerekli'});
-  db.routing={sourceGroupIds:v.sourceGroupIds.filter(x=>typeof x==='string'),targetGroupId:v.targetGroupId,enabled:!!v.enabled};
-  save(); addActivity('Otomatik aktarım ayarları kaydedildi'); res.json({ok:true});
+  const sourceGroupIds=[...new Set(v.sourceGroupIds.filter(x=>typeof x==='string'&&x.endsWith('@g.us')))];
+  const targetGroupId=v.targetGroupId.trim();
+  if(v.enabled===true&&(!sourceGroupIds.length||!targetGroupId.endsWith('@g.us'))) return res.status(400).json({error:'Aktarım için hedef grup ve en az bir kaynak grup seçilmeli'});
+  db.routing={sourceGroupIds,targetGroupId,enabled:v.enabled===true};
+  save(); addActivity(db.routing.enabled?'Otomatik iş aktarımı etkinleştirildi':'Otomatik aktarım ayarları kaydedildi'); res.json({ok:true,routing:db.routing});
 });
 app.post('/api/send', auth, async (req,res) => {
   const { groupId, message } = req.body || {};
