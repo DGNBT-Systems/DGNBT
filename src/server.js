@@ -45,14 +45,14 @@ try {
 let db = { drivers: {}, groups: {}, jobs: [], activity: [], routing: { sourceGroupIds: [], targetGroupId: '', enabled: false }, botActive: true };
 try { if (fs.existsSync(DB_FILE)) db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch (e) { console.error('DB read:', e.message); }
 function save() { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
-// One-time activation: the user has already selected source groups and configured a destination.
-// Enable live forwarding once, while preserving any later manual stop from the dashboard.
-if (!db.routingActivationInitialized) {
+// Explicit recovery activation requested by the user: enable forwarding once
+// when a destination and saved source groups exist. Later dashboard stops are respected.
+if (!db.routingRecoveryActivationV2) {
   if (db.routing?.targetGroupId && Array.isArray(db.routing?.sourceGroupIds) && db.routing.sourceGroupIds.length) {
     db.routing.enabled = true;
-    console.log('AUTO ROUTING ACTIVATED:', JSON.stringify({sources:db.routing.sourceGroupIds.length,target:db.routing.targetGroupId}));
+    console.log('ROUTING RECOVERY ACTIVATED:', JSON.stringify({sources:db.routing.sourceGroupIds.length,target:db.routing.targetGroupId}));
   }
-  db.routingActivationInitialized = true;
+  db.routingRecoveryActivationV2 = true;
   save();
 }
 
