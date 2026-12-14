@@ -91,6 +91,7 @@ let shuttingDown = false;
 let reconnectAttempts = 0;
 let reconnectTimer = null;
 let groupSyncPromise = null;
+let groupMetadataPending = false;
 let connectionGeneration = 0;
 let liveMessagesSince = 0;
 let DisconnectReason = null;
@@ -315,41 +316,64 @@ async function syncGroups() {
     const list = Object.values(groups || {});
     for (const group of list) upsertGroup(group);
 
-    // Only query metadata for groups in the current WhatsApp membership list.
-    // Historical DB entries may be groups the account has already left; querying
-    // those stale IDs caused dozens of rate-overlimit responses and stalled sync.
+    // Only query metadata for groups the account currently belongs to.
+    // Rotate through unnamed groups in small batches to avoid WhatsApp rate limits.
     const metadataTargets=list
       .map(group=>[group?.id || group?.jid,group])
-      .filter(([id,group])=>id && id.endsWith('@g.us') && !usableGroupName(db.groups[id]?.name));
+      .filter(([id])=>id && id.endsWith('@g.us') && !usableGroupName(db.groups[id]?.name));
     let metadataUpdated=0;
-    // Keep fallback lookups deliberately small and widely spaced. The authoritative
-    // groupFetchAllParticipating result above already updates all names it provides.
-    for (const [id,group] of metadataTargets.slice(0,5)) {
+    const cursorId=db.groupMetadataCursorId || '';
+    let cursorIndex=metadataTargets.findIndex(([id])=>id===cursorId);
+    if(cursorIndex<0) cursorIndex=0;
+    let attempted=0;
+    for(let step=0;step<Math.min(5,metadataTargets.length);step++) {
+      const index=(cursorIndex+step)%metadataTargets.length;
+      const [id,group]=metadataTargets[index];
       try {
         const metadata=await client.groupMetadata(id);
+        attempted++;
         if(usableGroupName(metadata?.subject)) {
           upsertGroup({...metadata,...group,id,subject:metadata.subject});
           metadataUpdated++;
         }
       } catch(e) {
-        console.warn('GROUP METADATA unavailable:',id,e.message);
-        if(/rate-overlimit|rate.?limit|too many requests/i.test(String(e.message||e))) break;
+        const message=String(e.message||e);
+        console.warn('GROUP METADATA unavailable:',id,message);
+        if(/rate-overlimit|rate.?limit|too many requests/i.test(message)) break;
+        attempted++;
       }
-      await new Promise(resolve=>setTimeout(resolve,10000));
+      if(step<Math.min(5,metadataTargets.length)-1) {
+        await new Promise(resolve=>setTimeout(resolve,10000));
+      }
     }
+    const nextIndex=(cursorIndex+attempted)%Math.max(metadataTargets.length,1);
+    db.groupMetadataCursorId=metadataTargets[nextIndex]?.[0] || '';
     save();
     const stillUnnamed=list.filter(group=>{
       const id=group?.id || group?.jid;
       return id && !usableGroupName(db.groups[id]?.name);
     }).length;
+    groupMetadataPending=stillUnnamed>0;
     addActivity('WhatsApp grupları eşitlendi: ' + list.length + ' · isim güncellendi: ' + metadataUpdated);
-    console.log('GROUP SYNC: tamamlandı', {total:list.length,metadataUpdated,stillUnnamed});
+    console.log('GROUP SYNC: tamamlandı', {total:list.length,metadataUpdated,stillUnnamed,metadataCursor:db.groupMetadataCursorId});
     return list.length;
   })().catch(e => {
     console.error('GROUP SYNC ERROR:',e.stack || e.message);
     throw e;
   }).finally(() => { groupSyncPromise=null; });
   return groupSyncPromise;
+}
+function scheduleGroupMetadataSync(delay=60000) {
+  setTimeout(async()=>{
+    if(!client || !whatsappReady) return scheduleGroupMetadataSync(60000);
+    try {
+      await syncGroups();
+    } catch(e) {
+      lastError='Grup isimleri eşitlenemedi: '+e.message;
+      console.error('GROUP METADATA BACKGROUND SYNC:',e.message);
+    }
+    if(groupMetadataPending) scheduleGroupMetadataSync(60000);
+  },delay);
 }
 function unwrapMessage(message) {
   let current = message || {};
@@ -874,7 +898,11 @@ async function startWhatsApp() {
         clientInfo={phone:rawId.split('@')[0].split(':')[0],name:sock.user?.name || ''};
         addActivity('WhatsApp bağlantısı hazır');
         console.log('WHATSAPP EVENT: open',clientInfo);
-        setTimeout(()=>syncGroups().catch(e=>{lastError='Grup listesi alınamadı: '+e.message;console.error('group sync:',e.message);}),5000);
+        setTimeout(async()=>{
+          try { await syncGroups(); }
+          catch(e) { lastError='Grup listesi alınamadı: '+e.message; console.error('group sync:',e.message); }
+          if(groupMetadataPending) scheduleGroupMetadataSync(60000);
+        },5000);
       }
       if (connection==='close') {
         whatsappReady=false;
