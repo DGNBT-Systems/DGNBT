@@ -68,6 +68,17 @@ if (!db.routingRecoveryActivationV2) {
   save();
 }
 
+}
+// One-time live recovery: restore forwarding after the saved 93-source selection
+// survived a prior panel stop. This does not alter the selected groups or target.
+if (!db.routingRecoveryActivationV3) {
+  if (db.routing?.targetGroupId && Array.isArray(db.routing?.sourceGroupIds) && db.routing.sourceGroupIds.length) {
+    db.routing.enabled = true;
+    console.log('ROUTING RECOVERY V3 ACTIVATED:', JSON.stringify({sources:db.routing.sourceGroupIds.length,target:db.routing.targetGroupId}));
+  }
+  db.routingRecoveryActivationV3 = true;
+  save();
+
 let status = 'Başlatılıyor';
 let qrData = null;
 let clientInfo = null;
