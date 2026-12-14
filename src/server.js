@@ -748,6 +748,40 @@ async function handleIncomingMessage(msg, sock, generation) {
   }
   save();
 }
+let freshReconnectInProgress=false;
+async function startFreshPairing(reason,generation) {
+  if(generation!==connectionGeneration || freshReconnectInProgress || shuttingDown) return;
+  freshReconnectInProgress=true;
+  whatsappReady=false;
+  qrData=null;
+  status='Yeni QR hazırlanıyor';
+  lastError=reason;
+  const stamp=Date.now();
+  const archive=path.join(DATA_DIR,'whatsapp-oturum-arsiv-'+stamp);
+  try {
+    fs.mkdirSync(archive,{recursive:true});
+    const preserve=[
+      ['baileys-session',path.join(archive,'baileys-session')],
+      ['baileys-keys.ndjson',path.join(archive,'baileys-keys.ndjson')],
+      ['baileys-keys.ndjson.gz',path.join(archive,'baileys-keys.ndjson.gz')]
+    ];
+    for(const [name,destination] of preserve){
+      const source=path.join(DATA_DIR,name);
+      if(fs.existsSync(source)) fs.renameSync(source,destination);
+    }
+    fs.writeFileSync(path.join(DATA_DIR,'force-fresh-auth'),String(stamp));
+    client=null;
+    initializing=false;
+    addActivity('Eski WhatsApp oturumu silinmeden arşivlendi; yeni QR hazırlanıyor.');
+    console.log('WHATSAPP fresh pairing: old auth archived',archive);
+    setTimeout(()=>{freshReconnectInProgress=false;startWhatsApp();},500);
+  } catch(e) {
+    freshReconnectInProgress=false;
+    status='QR hazırlama hatası';
+    lastError='Eski oturum arşivlenemedi: '+e.message;
+    console.error('WHATSAPP fresh pairing failed:',e.stack||e.message);
+  }
+}
 function scheduleReconnect(reason, generation) {
   if (shuttingDown || reconnectTimer || generation !== connectionGeneration) return;
   reconnectAttempts += 1;
@@ -780,6 +814,7 @@ async function startWhatsApp() {
     const authJournal=path.join(DATA_DIR,'baileys-keys.ndjson');
     const compressedJournal=authJournal+'.gz';
     const backupPointer=path.join(DATA_DIR,'baileys-keys-backup.json');
+    const forceFreshAuth=fs.existsSync(path.join(DATA_DIR,'force-fresh-auth'));
     let journalFile=authJournal;
     let journalGzip=false;
     fs.mkdirSync(authDir,{recursive:true});
@@ -795,6 +830,7 @@ async function startWhatsApp() {
       await pipeline(obj.Body,fs.createWriteStream(compressedJournal));
       console.log('Auth journal restored from object-storage backup');
     };
+    if(!forceFreshAuth) {
     console.log('Auth journal recovery check:',JSON.stringify({s3Ready,rawExists:fs.existsSync(authJournal),compressedExists:fs.existsSync(compressedJournal)}));
     // If a local compressed journal exists, refresh it from the confirmed remote backup.
     // This avoids repeatedly loading a truncated gzip left by an interrupted full-disk write.
@@ -844,10 +880,11 @@ async function startWhatsApp() {
     if(!fs.existsSync(authJournal)&&!fs.existsSync(compressedJournal)&&s3Ready){
       try{await restoreCompressed();}catch(e){console.error('Auth journal backup restore failed:',e.message);}
     }
-    if(fs.existsSync(compressedJournal)){
+    }
+    if(!forceFreshAuth && fs.existsSync(compressedJournal)){
       journalFile=compressedJournal;journalGzip=true;
       if(fs.existsSync(authJournal)){try{fs.unlinkSync(authJournal);console.log('Removed raw journal after compressed copy was present');}catch(e){}}
-    } else if(fs.existsSync(authJournal)&&s3Ready){
+    } else if(!forceFreshAuth && fs.existsSync(authJournal)&&s3Ready){
       try{
         const clientS3=makeS3();
         const compressedStream=fs.createReadStream(authJournal).pipe(zlib.createGzip({level:9}));
@@ -977,6 +1014,8 @@ async function startWhatsApp() {
         lastError=null;
         const rawId=sock.user?.id || '';
         clientInfo={phone:rawId.split('@')[0].split(':')[0],name:sock.user?.name || ''};
+        try{fs.unlinkSync(path.join(DATA_DIR,'force-fresh-auth'));}catch(e){}
+        freshReconnectInProgress=false;
         addActivity('WhatsApp bağlantısı hazır');
         console.log('WHATSAPP EVENT: open',clientInfo);
         setTimeout(async()=>{
@@ -992,10 +1031,7 @@ async function startWhatsApp() {
         const code=error?.output?.statusCode;
         console.error('WHATSAPP EVENT: close',code,error?.message || error);
         if (code===DisconnectReason?.loggedOut && !/conflict/i.test(String(error?.message || ''))) {
-          status='Oturum kapandı';
-          lastError='WhatsApp oturumu kapatılmış. Yeni QR okutulmalı.';
-          qrData=null;
-          addActivity('WhatsApp oturumu kapandı; yeniden QR eşleştirmesi gerekiyor');
+          startFreshPairing('WhatsApp oturumu kapatılmış; yeni QR eşleştirmesi başlatılıyor.',generation);
         } else scheduleReconnect(error?.message || 'Bağlantı kesildi',generation);
       }
     });
