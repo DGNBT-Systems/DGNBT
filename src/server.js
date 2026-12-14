@@ -261,13 +261,19 @@ function recordDriver(phone, name, message) {
   db.drivers[key] = { ...old, phone:key, name:old.name || name || 'WhatsApp şoförü', lastMessage:String(message || '').slice(0,300), updatedAt:new Date().toISOString(), source:old.source || 'whatsapp' };
   save();
 }
+function usableGroupName(value) {
+  const name=String(value||'').trim();
+  return !!name && !/^isimsiz grup$/i.test(name) && !/^siz grup$/i.test(name);
+}
 function upsertGroup(group) {
   const id = group?.id || group?.jid;
   if (!id || !String(id).endsWith('@g.us')) return;
   const previous = db.groups[id] || {};
+  const incomingName=[group.subject,group.name].find(usableGroupName);
   db.groups[id] = {
     id,
-    name:group.subject || group.name || previous.name || 'İsimsiz grup',
+    // Never let a placeholder overwrite a real name, and allow later metadata to replace placeholders.
+    name:incomingName || (usableGroupName(previous.name) ? previous.name : 'İsimsiz grup'),
     participants:Array.isArray(group.participants) ? group.participants.length : (previous.participants || 0)
   };
 }
@@ -284,9 +290,31 @@ async function syncGroups() {
     const list = Object.values(groups || {});
     for (const group of list) upsertGroup(group);
 
+    // Baileys' initial group cache can contain IDs without subjects. Ask WhatsApp
+    // for each missing subject directly, with bounded concurrency.
+    const missing=list.filter(group => {
+      const id=group?.id || group?.jid;
+      return id && id.endsWith('@g.us') && !usableGroupName(db.groups[id]?.name);
+    });
+    let metadataUpdated=0, cursor=0;
+    const workers=Array.from({length:Math.min(5,missing.length)},async()=>{
+      while(cursor<missing.length) {
+        const group=missing[cursor++], id=group.id || group.jid;
+        try {
+          const metadata=await client.groupMetadata(id);
+          if(usableGroupName(metadata?.subject)) {
+            upsertGroup({...metadata,id});
+            metadataUpdated++;
+          }
+        } catch(e) {
+          console.warn('GROUP METADATA unavailable:',id,e.message);
+        }
+      }
+    });
+    await Promise.all(workers);
     save();
-    addActivity('WhatsApp grupları eşitlendi: ' + list.length);
-    console.log('GROUP SYNC: tamamlandı', list.length);
+    addActivity('WhatsApp grupları eşitlendi: ' + list.length + ' · isim güncellendi: ' + metadataUpdated);
+    console.log('GROUP SYNC: tamamlandı', {total:list.length,metadataUpdated,stillUnnamed:missing.length-metadataUpdated});
     return list.length;
   })().catch(e => {
     console.error('GROUP SYNC ERROR:',e.stack || e.message);
@@ -790,7 +818,7 @@ async function startWhatsApp() {
     sock.ev.on('groups.update',updates=>{
       for(const update of updates||[]) {
         const old=db.groups[update.id] || {id:update.id,name:'İsimsiz grup',participants:0};
-        db.groups[update.id]={...old,name:update.subject || old.name};
+        db.groups[update.id]={...old,name:usableGroupName(update.subject) ? update.subject : old.name};
       }
       save();
     });
