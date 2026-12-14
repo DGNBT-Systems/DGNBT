@@ -44,7 +44,13 @@ try {
 } catch(e) { console.error('DGNBT STORAGE INSPECT:',e.message); }
 let db = { drivers: {}, groups: {}, jobs: [], activity: [], routing: { sourceGroupIds: [], targetGroupId: '', enabled: false }, botActive: true };
 try { if (fs.existsSync(DB_FILE)) db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch (e) { console.error('DB read:', e.message); }
-function save() { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
+function save() {
+  const temp=DB_FILE+'.tmp';
+  const payload=JSON.stringify(db,null,2);
+  // Atomic replace: a full disk can fail the temp write without truncating the last good database.
+  fs.writeFileSync(temp,payload);
+  fs.renameSync(temp,DB_FILE);
+}
 // Explicit recovery activation requested by the user: enable forwarding once
 // when a destination and saved source groups exist. Later dashboard stops are respected.
 if (!db.routingRecoveryActivationV2) {
