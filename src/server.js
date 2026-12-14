@@ -661,14 +661,34 @@ async function startWhatsApp() {
     const s3Ready=!!(process.env.DGNBT_S3_ENDPOINT&&process.env.DGNBT_S3_BUCKET&&process.env.DGNBT_S3_ACCESS_KEY_ID&&process.env.DGNBT_S3_SECRET_ACCESS_KEY);
     const makeS3=()=>{const {S3Client}=require('@aws-sdk/client-s3');return new S3Client({region:process.env.DGNBT_S3_REGION||'auto',endpoint:process.env.DGNBT_S3_ENDPOINT,forcePathStyle:false,credentials:{accessKeyId:process.env.DGNBT_S3_ACCESS_KEY_ID,secretAccessKey:process.env.DGNBT_S3_SECRET_ACCESS_KEY}});};
     const backupKey='backups/baileys-keys-current.ndjson.gz';
-    const {S3Client,GetObjectCommand,PutObjectCommand}=require('@aws-sdk/client-s3');
+    const {S3Client,GetObjectCommand,PutObjectCommand,HeadObjectCommand}=require('@aws-sdk/client-s3');
     const restoreCompressed=async()=>{
       const obj=await makeS3().send(new GetObjectCommand({Bucket:process.env.DGNBT_S3_BUCKET,Key:backupKey}));
       await pipeline(obj.Body,fs.createWriteStream(compressedJournal));
       console.log('Auth journal restored from object-storage backup');
     };
+    const verifyGzip=async(file)=>{
+      for await (const chunk of fs.createReadStream(file).pipe(zlib.createGunzip())) {}
+      return true;
+    };
+    console.log('Auth journal recovery check:',JSON.stringify({s3Ready,rawExists:fs.existsSync(authJournal),compressedExists:fs.existsSync(compressedJournal)}));
+    if(fs.existsSync(compressedJournal)){
+      try {
+        await verifyGzip(compressedJournal);
+        console.log('Compressed auth journal integrity: OK');
+      } catch(integrityError) {
+        console.error('Compressed auth journal is damaged:',integrityError.message);
+        if(!s3Ready) throw new Error('Auth journal gzip is damaged and object-storage backup credentials are unavailable');
+        // Never discard the only local copy until the remote backup is confirmed to exist.
+        await makeS3().send(new HeadObjectCommand({Bucket:process.env.DGNBT_S3_BUCKET,Key:backupKey}));
+        fs.unlinkSync(compressedJournal);
+        await restoreCompressed();
+        await verifyGzip(compressedJournal);
+        console.log('Damaged auth journal safely restored and verified from object storage');
+      }
+    }
     if(!fs.existsSync(authJournal)&&!fs.existsSync(compressedJournal)&&s3Ready){
-      try{await restoreCompressed();}catch(e){console.error('Auth journal backup restore failed:',e.message);}
+      try{await restoreCompressed();await verifyGzip(compressedJournal);}catch(e){console.error('Auth journal backup restore failed:',e.message);}
     }
     if(fs.existsSync(compressedJournal)){
       journalFile=compressedJournal;journalGzip=true;
