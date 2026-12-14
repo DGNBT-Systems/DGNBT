@@ -667,11 +667,23 @@ async function startWhatsApp() {
       await pipeline(obj.Body,fs.createWriteStream(compressedJournal));
       console.log('Auth journal restored from object-storage backup');
     };
-    const verifyGzip=async(file)=>{
-      for await (const chunk of fs.createReadStream(file).pipe(zlib.createGunzip())) {}
-      return true;
-    };
     console.log('Auth journal recovery check:',JSON.stringify({s3Ready,rawExists:fs.existsSync(authJournal),compressedExists:fs.existsSync(compressedJournal)}));
+    // If a local compressed journal exists, refresh it from the confirmed remote backup.
+    // This avoids repeatedly loading a truncated gzip left by an interrupted full-disk write.
+    if(s3Ready&&fs.existsSync(compressedJournal)){
+      try{
+        await makeS3().send(new HeadObjectCommand({Bucket:process.env.DGNBT_S3_BUCKET,Key:backupKey}));
+        fs.unlinkSync(compressedJournal);
+        await restoreCompressed();
+        console.log('Local auth journal refreshed from confirmed object-storage backup');
+      }catch(e){
+        console.error('Auth journal remote refresh failed; preserving remaining local copy:',e.message);
+        if(!fs.existsSync(compressedJournal)&&!fs.existsSync(authJournal)) throw e;
+      }
+    }
+    if(!fs.existsSync(authJournal)&&!fs.existsSync(compressedJournal)&&s3Ready){
+      try{await restoreCompressed();}catch(e){console.error('Auth journal backup restore failed:',e.message);}
+    }
     if(fs.existsSync(compressedJournal)){
       try {
         await verifyGzip(compressedJournal);
