@@ -77,6 +77,7 @@ if (!db.routingRecoveryActivationV3) {
   }
   db.routingRecoveryActivationV3 = true;
   save();
+}
 
 let status = 'Başlatılıyor';
 let qrData = null;
