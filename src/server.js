@@ -262,8 +262,10 @@ function recordDriver(phone, name, message) {
   save();
 }
 function usableGroupName(value) {
-  const name=String(value||'').trim();
-  return !!name && !/^isimsiz grup$/i.test(name) && !/^siz grup$/i.test(name);
+  // Turkish capital dotted İ must normalize to plain i; /i alone does not
+  // reliably match the stored placeholder 'İsimsiz grup'.
+  const name=String(value||'').trim().normalize('NFKC').toLocaleLowerCase('tr-TR');
+  return !!name && name !== 'isimsiz grup' && name !== 'siz grup';
 }
 function upsertGroup(group) {
   const id = group?.id || group?.jid;
