@@ -713,23 +713,8 @@ async function startWhatsApp() {
     if(!fs.existsSync(authJournal)&&!fs.existsSync(compressedJournal)&&s3Ready){
       try{await restoreCompressed();}catch(e){console.error('Auth journal backup restore failed:',e.message);}
     }
-    if(fs.existsSync(compressedJournal)){
-      try {
-        await verifyGzip(compressedJournal);
-        console.log('Compressed auth journal integrity: OK');
-      } catch(integrityError) {
-        console.error('Compressed auth journal is damaged:',integrityError.message);
-        if(!s3Ready) throw new Error('Auth journal gzip is damaged and object-storage backup credentials are unavailable');
-        // Never discard the only local copy until the remote backup is confirmed to exist.
-        await makeS3().send(new HeadObjectCommand({Bucket:process.env.DGNBT_S3_BUCKET,Key:backupKey}));
-        fs.unlinkSync(compressedJournal);
-        await restoreCompressed();
-        await verifyGzip(compressedJournal);
-        console.log('Damaged auth journal safely restored and verified from object storage');
-      }
-    }
     if(!fs.existsSync(authJournal)&&!fs.existsSync(compressedJournal)&&s3Ready){
-      try{await restoreCompressed();await verifyGzip(compressedJournal);}catch(e){console.error('Auth journal backup restore failed:',e.message);}
+      try{await restoreCompressed();}catch(e){console.error('Auth journal backup restore failed:',e.message);}
     }
     if(fs.existsSync(compressedJournal)){
       journalFile=compressedJournal;journalGzip=true;
