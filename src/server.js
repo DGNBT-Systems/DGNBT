@@ -306,22 +306,30 @@ async function syncGroups() {
       if (id.endsWith('@g.us') && !usableGroupName(group?.name) && !metadataTargets.has(id)) metadataTargets.set(id,{id});
     }
     const missing=[...metadataTargets.entries()];
-    let metadataUpdated=0, cursor=0;
-    const workers=Array.from({length:Math.min(5,missing.length)},async()=>{
-      while(cursor<missing.length) {
-        const [id,group]=missing[cursor++];
+    let metadataUpdated=0;
+    // Avoid Baileys/WhatsApp rate-overlimit: fetch metadata gently and retry throttled requests.
+    for (const [id,group] of missing) {
+      let metadata=null;
+      for (let attempt=0; attempt<3 && !metadata; attempt++) {
         try {
-          const metadata=await client.groupMetadata(id);
-          if(usableGroupName(metadata?.subject)) {
-            upsertGroup({...metadata,...group,id,subject:metadata.subject});
-            metadataUpdated++;
-          }
+          metadata=await client.groupMetadata(id);
         } catch(e) {
-          console.warn('GROUP METADATA unavailable:',id,e.message);
+          const throttled=/rate-overlimit|rate.?limit|too many requests/i.test(String(e.message||e));
+          if (throttled && attempt<2) {
+            await new Promise(resolve=>setTimeout(resolve,5000*(attempt+1)));
+          } else {
+            console.warn('GROUP METADATA unavailable:',id,e.message);
+            break;
+          }
         }
       }
-    });
-    await Promise.all(workers);
+      if(usableGroupName(metadata?.subject)) {
+        upsertGroup({...metadata,...group,id,subject:metadata.subject});
+        metadataUpdated++;
+      }
+      // Space requests to stay below WhatsApp's group-metadata throttle.
+      await new Promise(resolve=>setTimeout(resolve,1200));
+    }
     save();
     addActivity('WhatsApp grupları eşitlendi: ' + list.length + ' · isim güncellendi: ' + metadataUpdated);
     console.log('GROUP SYNC: tamamlandı', {total:list.length,metadataUpdated,stillUnnamed:missing.length-metadataUpdated});
