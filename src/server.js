@@ -150,7 +150,7 @@ app.use('/api', (req,res,next)=>{
 });
 app.use(express.static(path.join(__dirname, '..', 'public'),{etag:true, maxAge:'5m'}));
 function auth(req, res, next) {
-  const token = req.headers.authorization?.replace(/^Bearer\\s+/i, '');
+  const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
   const session = token && sessions.get(token);
   const now=Date.now();
   if(!session || now-session.lastSeen>SESSION_IDLE_MS || now-session.created>SESSION_MAX_MS){
@@ -186,7 +186,7 @@ app.post('/api/login', (req, res) => {
   res.json({token,expiresIn:SESSION_MAX_MS});
 });
 app.post('/api/logout',auth,(req,res)=>{
-  const token=req.headers.authorization?.replace(/^Bearer\\s+/i,'');
+  const token=req.headers.authorization?.replace(/^Bearer\s+/i,'');
   if(token)sessions.delete(token);
   res.json({ok:true});
 });
