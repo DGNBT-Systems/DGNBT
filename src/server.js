@@ -718,7 +718,7 @@ async function handleIncomingMessage(msg, sock, generation) {
         '📡 *DGNBT | CANLI İŞ AKIŞI*',
         '━━━━━━━━━━━━━━━━━━',
         route ? '🚘 *' + route + '*' : '',
-        parsed.price ? '💰 *' + parsed.price + ' TL*' : '',
+        parsed.price ? '💰 *' + parsed.price + (/\btl\b|₺/i.test(parsed.price) ? '' : ' TL') + '*' : '',
         parsed.distance ? '📏 ' + parsed.distance : '',
         parsed.vehicle ? '🚗 ' + parsed.vehicle : '',
         '📥 Kaynak: ' + groupName,
