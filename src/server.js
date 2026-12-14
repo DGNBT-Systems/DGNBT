@@ -711,16 +711,19 @@ async function handleIncomingMessage(msg, sock, generation) {
     if (!db.jobs.some(j => j.digest === digest && Date.now()-new Date(j.forwardedAt||0).getTime()<6*60*60*1000)) {
       const parsed = parseJob(body) || {};
       const clean = cleanJobText(body);
+      const route = parsed.origin || parsed.destination
+        ? (parsed.origin || 'Belirtilmedi') + ' ➜ ' + (parsed.destination || 'Belirtilmedi')
+        : '';
       const formatted = [
-        '📥 DGNBT İŞ BURADA',
-        'Kaynak grup: ' + groupName,
-        parsed.origin ? 'Çıkış: ' + parsed.origin : '',
-        parsed.destination ? 'Varış: ' + parsed.destination : '',
-        parsed.price ? 'Ücret: ' + parsed.price : '',
-        parsed.distance ? 'Mesafe: ' + parsed.distance : '',
-        parsed.vehicle ? 'Araç: ' + parsed.vehicle : '',
-        '', clean,
-        ''
+        '📡 *DGNBT | CANLI İŞ AKIŞI*',
+        '━━━━━━━━━━━━━━━━━━',
+        route ? '🚘 *' + route + '*' : '',
+        parsed.price ? '💰 *' + parsed.price + ' TL*' : '',
+        parsed.distance ? '📏 ' + parsed.distance : '',
+        parsed.vehicle ? '🚗 ' + parsed.vehicle : '',
+        '📥 Kaynak: ' + groupName,
+        '━━━━━━━━━━━━━━━━━━',
+        '⚡ *DGNBT | AKILLI TRANSFER AĞI*'
       ].filter(Boolean).join('\n');
       try {
         const sent = await sock.sendMessage(db.routing.targetGroupId, { text:formatted });
