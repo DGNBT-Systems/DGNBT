@@ -759,21 +759,22 @@ async function startWhatsApp() {
     let creds=fs.existsSync(credsPath)?JSON.parse(fs.readFileSync(credsPath,'utf8'),BufferJSON.reviver):baileys.initAuthCreds();
     // The active creds.json is preserved; these interrupted-write leftovers are obsolete.
     for(const stale of ['creds.json.bak','creds.json.tmp']){try{fs.unlinkSync(path.join(authDir,stale));}catch(e){}}
-    const authFiles=fs.readdirSync(authDir).filter(name=>name.endsWith('.json')&&!['creds.json'].includes(name));
+    const authFiles=fs.readdirSync(authDir).filter(name=>(name.endsWith('.json')||name.endsWith('.json.bak'))&&!['creds.json','creds.json.bak'].includes(name));
     let migrated=0;
     const journalFd=journalGzip?null:fs.openSync(journalFile,'a');
     const migrationRows=[];
     try{
       for(const name of authFiles){
-        const stem=name.slice(0,-5);
+        const keyFile=name.endsWith('.json.bak')?name.slice(0,-4):name;
+        const stem=keyFile.slice(0,-5);
         const type=keyTypes.find(t=>stem.startsWith(t+'-'));
         if(!type)continue;
-        if(keyMap.has(name)){try{fs.unlinkSync(path.join(authDir,name));}catch(e){}continue;}
+        if(keyMap.has(keyFile)){try{fs.unlinkSync(path.join(authDir,name));}catch(e){}continue;}
         let value;
         try{value=JSON.parse(fs.readFileSync(path.join(authDir,name),'utf8'),BufferJSON.reviver);}catch(e){console.error('Auth key could not be read:',name,e.message);continue;}
-        const row=JSON.stringify({f:name,v:value},BufferJSON.replacer)+'\n';
+        const row=JSON.stringify({f:keyFile,v:value},BufferJSON.replacer)+'\\n';
         if(journalGzip)migrationRows.push(row);else fs.writeSync(journalFd,row);
-        keyMap.set(name,value);
+        keyMap.set(keyFile,value);
         try{fs.unlinkSync(path.join(authDir,name));}catch(e){}
         migrated++;
         if(!journalGzip&&migrated%1000===0)fs.fsyncSync(journalFd);
