@@ -83,7 +83,15 @@ let status = 'Başlatılıyor';
 let qrData = null;
 let clientInfo = null;
 let lastError = null;
-const sessions = new Set();
+const sessions = new Map();
+const loginFailures = new Map();
+const requestWindows = new Map();
+const SESSION_IDLE_MS = 30 * 60 * 1000;
+const SESSION_MAX_MS = 12 * 60 * 60 * 1000;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const MAX_LOGIN_FAILURES = 8;
+const API_WINDOW_MS = 60 * 1000;
+const API_MAX_REQUESTS = 240;
 let client = null;
 let whatsappReady = false;
 let initializing = false;
@@ -96,18 +104,91 @@ let connectionGeneration = 0;
 let liveMessagesSince = 0;
 let DisconnectReason = null;
 
-app.use(express.json({ limit: '1mb' }));
-app.use(express.static(path.join(__dirname, '..', 'public')));
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+app.use((req,res,next)=>{
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('X-Frame-Options','DENY');
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=(self)');
+  res.setHeader('Cache-Control','no-store');
+  res.setHeader('Strict-Transport-Security','max-age=31536000; includeSubDomains');
+  next();
+});
+app.use(express.json({ limit: '64kb', strict: true }));
+function clientIp(req){return String(req.ip||req.socket?.remoteAddress||'unknown').slice(0,100);}
+function originGuard(req,res,next){
+  const origin=req.get('origin');
+  if(origin){
+    try{
+      const parsed=new URL(origin);
+      const forwardedHost=String(req.get('x-forwarded-host')||req.get('host')||'').split(',')[0].trim();
+      if(!['https:','http:'].includes(parsed.protocol)||parsed.host!==forwardedHost)
+        return res.status(403).json({error:'Güvenlik duvarı: farklı kaynaktan istek reddedildi'});
+    }catch(e){return res.status(403).json({error:'Geçersiz istek kaynağı'});}
+  }
+  if(req.get('sec-fetch-site')==='cross-site')
+    return res.status(403).json({error:'Güvenlik duvarı: çapraz site isteği engellendi'});
+  next();
+}
+function rateLimit(req,res,next){
+  const now=Date.now(),ip=clientIp(req),entry=requestWindows.get(ip);
+  if(!entry||now-entry.start>=API_WINDOW_MS){requestWindows.set(ip,{start:now,count:1});return next();}
+  entry.count++;
+  if(entry.count>API_MAX_REQUESTS){res.setHeader('Retry-After',String(Math.ceil((API_WINDOW_MS-(now-entry.start))/1000)));return res.status(429).json({error:'Çok fazla istek. Kısa süre sonra tekrar dene.'});}
+  if(requestWindows.size>5000){for(const [key,value] of requestWindows)if(now-value.start>API_WINDOW_MS)requestWindows.delete(key);}
+  next();
+}
+app.use('/api',rateLimit);
+app.use('/api', (req,res,next)=>{
+  if(['POST','PUT','PATCH','DELETE'].includes(req.method)){
+    if(req.path!=='/login' && !req.is('application/json'))
+      return res.status(415).json({error:'Yalnızca JSON istekleri kabul edilir'});
+    return originGuard(req,res,next);
+  }
+  next();
+});
+app.use(express.static(path.join(__dirname, '..', 'public'),{etag:true, maxAge:'5m'}));
 function auth(req, res, next) {
-  const token = req.headers.authorization?.replace(/^Bearer /, '') || req.query.token;
-  if (!token || !sessions.has(token)) return res.status(401).json({ error: 'Oturum açılmalı' });
+  const token = req.headers.authorization?.replace(/^Bearer\\s+/i, '');
+  const session = token && sessions.get(token);
+  const now=Date.now();
+  if(!session || now-session.lastSeen>SESSION_IDLE_MS || now-session.created>SESSION_MAX_MS){
+    if(token)sessions.delete(token);
+    return res.status(401).json({ error: 'Oturum süresi doldu. Yeniden giriş yap.' });
+  }
+  session.lastSeen=now;
   next();
 }
 app.post('/api/login', (req, res) => {
-  if (req.body.password !== ADMIN_PASSWORD) return res.status(401).json({ error: 'Şifre hatalı' });
-  const token = crypto.randomBytes(32).toString('hex');
-  sessions.add(token);
-  res.json({ token });
+  const ip=clientIp(req),now=Date.now();
+  let state=loginFailures.get(ip);
+  if(state&&now-state.start>=LOGIN_WINDOW_MS){loginFailures.delete(ip);state=null;}
+  if(state?.lockedUntil>now){
+    res.setHeader('Retry-After',String(Math.ceil((state.lockedUntil-now)/1000)));
+    return res.status(429).json({error:'Güvenlik kilidi etkin. Bir süre sonra tekrar dene.'});
+  }
+  const configuredPassword=process.env.ADMIN_PASSWORD;
+  const supplied=typeof req.body?.password==='string'?req.body.password:'';
+  const expected=typeof configuredPassword==='string'?configuredPassword:'';
+  const valid=!!expected && expected!=='change-this-password' && supplied.length<=512 &&
+    crypto.timingSafeEqual(crypto.createHash('sha256').update(supplied).digest(),crypto.createHash('sha256').update(expected).digest());
+  if(!valid){
+    if(!state)state={start:now,count:0};
+    state.count++;
+    if(state.count>=MAX_LOGIN_FAILURES)state.lockedUntil=now+LOGIN_WINDOW_MS;
+    loginFailures.set(ip,state);
+    return res.status(401).json({error:'Şifre hatalı'});
+  }
+  loginFailures.delete(ip);
+  const token=crypto.randomBytes(32).toString('hex');
+  sessions.set(token,{created:now,lastSeen:now});
+  res.json({token,expiresIn:SESSION_MAX_MS});
+});
+app.post('/api/logout',auth,(req,res)=>{
+  const token=req.headers.authorization?.replace(/^Bearer\\s+/i,'');
+  if(token)sessions.delete(token);
+  res.json({ok:true});
 });
 app.get('/health', (req, res) => res.json({ ok: true, app: 'DGNBT', status }));
 app.get('/api/state', auth, (req, res) => res.json({
