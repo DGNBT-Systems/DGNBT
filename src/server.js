@@ -292,18 +292,26 @@ async function syncGroups() {
 
     // Baileys' initial group cache can contain IDs without subjects. Ask WhatsApp
     // for each missing subject directly, with bounded concurrency.
-    const missing=list.filter(group => {
+    // Refresh every placeholder already stored in the database too. Older
+    // records may no longer appear in groupFetchAllParticipating(), but can
+    // still be valid groups and are shown in the dashboard.
+    const metadataTargets=new Map();
+    for (const group of list) {
       const id=group?.id || group?.jid;
-      return id && id.endsWith('@g.us') && !usableGroupName(db.groups[id]?.name);
-    });
+      if (id && id.endsWith('@g.us') && !usableGroupName(db.groups[id]?.name)) metadataTargets.set(id,group);
+    }
+    for (const [id,group] of Object.entries(db.groups || {})) {
+      if (id.endsWith('@g.us') && !usableGroupName(group?.name) && !metadataTargets.has(id)) metadataTargets.set(id,{id});
+    }
+    const missing=[...metadataTargets.entries()];
     let metadataUpdated=0, cursor=0;
     const workers=Array.from({length:Math.min(5,missing.length)},async()=>{
       while(cursor<missing.length) {
-        const group=missing[cursor++], id=group.id || group.jid;
+        const [id,group]=missing[cursor++];
         try {
           const metadata=await client.groupMetadata(id);
           if(usableGroupName(metadata?.subject)) {
-            upsertGroup({...metadata,id});
+            upsertGroup({...metadata,...group,id,subject:metadata.subject});
             metadataUpdated++;
           }
         } catch(e) {
