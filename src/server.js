@@ -991,7 +991,7 @@ async function startWhatsApp() {
         const error=lastDisconnect?.error;
         const code=error?.output?.statusCode;
         console.error('WHATSAPP EVENT: close',code,error?.message || error);
-        if (code===DisconnectReason?.loggedOut) {
+        if (code===DisconnectReason?.loggedOut && !/conflict/i.test(String(error?.message || ''))) {
           status='Oturum kapandı';
           lastError='WhatsApp oturumu kapatılmış. Yeni QR okutulmalı.';
           qrData=null;
