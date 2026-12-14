@@ -677,8 +677,37 @@ async function startWhatsApp() {
         await restoreCompressed();
         console.log('Local auth journal refreshed from confirmed object-storage backup');
       }catch(e){
-        console.error('Auth journal remote refresh failed; preserving remaining local copy:',e.message);
-        if(!fs.existsSync(compressedJournal)&&!fs.existsSync(authJournal)) throw e;
+        console.error('Auth journal remote backup unavailable; salvaging valid local journal rows:',e.message);
+        if(!fs.existsSync(compressedJournal)) throw e;
+        // Open the damaged gzip first, then unlink its directory entry. The open file
+        // descriptor remains readable and the freed volume space can hold the recovered gzip.
+        const source=fs.createReadStream(compressedJournal);
+        await new Promise((resolve,reject)=>{source.once('open',resolve);source.once('error',reject);});
+        fs.unlinkSync(compressedJournal);
+        const input=source.pipe(zlib.createGunzip());
+        const lines=require('readline').createInterface({input,crlfDelay:Infinity});
+        const {Readable}=require('stream');
+        let recoveredRows=0,skippedRows=0;
+        async function* validJournalRows(){
+          try{
+            for await(const line of lines){
+              if(!line)continue;
+              try{JSON.parse(line);yield line+'\\n';recoveredRows++;}
+              catch(e){skippedRows++;}
+            }
+          }catch(readError){
+            console.error('Truncated journal tail ignored after salvage:',readError.message);
+          }
+        }
+        await pipeline(Readable.from(validJournalRows()),zlib.createGzip({level:9}),fs.createWriteStream(compressedJournal));
+        journalFile=compressedJournal;journalGzip=true;
+        console.log('Auth journal salvage complete:',JSON.stringify({recoveredRows,skippedRows,bytes:fs.statSync(compressedJournal).size}));
+        try{
+          const {Upload}=require('@aws-sdk/lib-storage');
+          const upload=new Upload({client:makeS3(),params:{Bucket:process.env.DGNBT_S3_BUCKET,Key:backupKey,Body:fs.createReadStream(compressedJournal),ContentType:'application/gzip'},queueSize:2,partSize:8*1024*1024});
+          await upload.done();
+          console.log('Salvaged auth journal backed up to object storage');
+        }catch(uploadError){console.error('Salvaged auth journal remote backup failed:',uploadError.message);}
       }
     }
     if(!fs.existsSync(authJournal)&&!fs.existsSync(compressedJournal)&&s3Ready){
