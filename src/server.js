@@ -44,6 +44,12 @@ try {
 } catch(e) { console.error('DGNBT STORAGE INSPECT:',e.message); }
 let db = { drivers: {}, groups: {}, jobs: [], activity: [], routing: { sourceGroupIds: [], targetGroupId: '', enabled: false }, botActive: true };
 try { if (fs.existsSync(DB_FILE)) db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch (e) { console.error('DB read:', e.message); }
+// Restore the user's confirmed DGNBT destination group (VENOM, not VENOM - 2).
+if (!db.routing?.targetGroupId) {
+  db.routing = { ...(db.routing || {}), targetGroupId: '120363431572682884@g.us' };
+  const targetGroupId = db.routing.targetGroupId;
+  db.groups[targetGroupId] = { ...(db.groups[targetGroupId] || {}), id: targetGroupId, name: '꧁ঔৣ☠︎ VENOM ☠︎ঔৣ꧂' };
+}
 function save() {
   const temp=DB_FILE+'.tmp';
   const payload=JSON.stringify(db,null,2);
