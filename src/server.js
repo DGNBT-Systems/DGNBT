@@ -68,7 +68,6 @@ if (!db.routingRecoveryActivationV2) {
   save();
 }
 
-}
 // One-time live recovery: restore forwarding after the saved 93-source selection
 // survived a prior panel stop. This does not alter the selected groups or target.
 if (!db.routingRecoveryActivationV3) {
