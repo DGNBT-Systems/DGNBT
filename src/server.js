@@ -292,47 +292,35 @@ async function syncGroups() {
     const list = Object.values(groups || {});
     for (const group of list) upsertGroup(group);
 
-    // Baileys' initial group cache can contain IDs without subjects. Ask WhatsApp
-    // for each missing subject directly, with bounded concurrency.
-    // Refresh every placeholder already stored in the database too. Older
-    // records may no longer appear in groupFetchAllParticipating(), but can
-    // still be valid groups and are shown in the dashboard.
-    const metadataTargets=new Map();
-    for (const group of list) {
-      const id=group?.id || group?.jid;
-      if (id && id.endsWith('@g.us') && !usableGroupName(db.groups[id]?.name)) metadataTargets.set(id,group);
-    }
-    for (const [id,group] of Object.entries(db.groups || {})) {
-      if (id.endsWith('@g.us') && !usableGroupName(group?.name) && !metadataTargets.has(id)) metadataTargets.set(id,{id});
-    }
-    const missing=[...metadataTargets.entries()];
+    // Only query metadata for groups in the current WhatsApp membership list.
+    // Historical DB entries may be groups the account has already left; querying
+    // those stale IDs caused dozens of rate-overlimit responses and stalled sync.
+    const metadataTargets=list
+      .map(group=>[group?.id || group?.jid,group])
+      .filter(([id,group])=>id && id.endsWith('@g.us') && !usableGroupName(db.groups[id]?.name));
     let metadataUpdated=0;
-    // Avoid Baileys/WhatsApp rate-overlimit: fetch metadata gently and retry throttled requests.
-    for (const [id,group] of missing) {
-      let metadata=null;
-      for (let attempt=0; attempt<3 && !metadata; attempt++) {
-        try {
-          metadata=await client.groupMetadata(id);
-        } catch(e) {
-          const throttled=/rate-overlimit|rate.?limit|too many requests/i.test(String(e.message||e));
-          if (throttled && attempt<2) {
-            await new Promise(resolve=>setTimeout(resolve,5000*(attempt+1)));
-          } else {
-            console.warn('GROUP METADATA unavailable:',id,e.message);
-            break;
-          }
+    // Keep fallback lookups deliberately small and widely spaced. The authoritative
+    // groupFetchAllParticipating result above already updates all names it provides.
+    for (const [id,group] of metadataTargets.slice(0,5)) {
+      try {
+        const metadata=await client.groupMetadata(id);
+        if(usableGroupName(metadata?.subject)) {
+          upsertGroup({...metadata,...group,id,subject:metadata.subject});
+          metadataUpdated++;
         }
+      } catch(e) {
+        console.warn('GROUP METADATA unavailable:',id,e.message);
+        if(/rate-overlimit|rate.?limit|too many requests/i.test(String(e.message||e))) break;
       }
-      if(usableGroupName(metadata?.subject)) {
-        upsertGroup({...metadata,...group,id,subject:metadata.subject});
-        metadataUpdated++;
-      }
-      // Space requests to stay below WhatsApp's group-metadata throttle.
-      await new Promise(resolve=>setTimeout(resolve,1200));
+      await new Promise(resolve=>setTimeout(resolve,10000));
     }
     save();
+    const stillUnnamed=list.filter(group=>{
+      const id=group?.id || group?.jid;
+      return id && !usableGroupName(db.groups[id]?.name);
+    }).length;
     addActivity('WhatsApp grupları eşitlendi: ' + list.length + ' · isim güncellendi: ' + metadataUpdated);
-    console.log('GROUP SYNC: tamamlandı', {total:list.length,metadataUpdated,stillUnnamed:missing.length-metadataUpdated});
+    console.log('GROUP SYNC: tamamlandı', {total:list.length,metadataUpdated,stillUnnamed});
     return list.length;
   })().catch(e => {
     console.error('GROUP SYNC ERROR:',e.stack || e.message);
