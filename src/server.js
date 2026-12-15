@@ -564,15 +564,15 @@ function parseJob(text) {
         .replace(/[📍🚘🚗👉➡️➜⭐🔥⚡💰🏁]/gu, ' ')
         .replace(/[*_~`]/g, ' '));
       const normalized = normalizeText(cleaned);
-      const words = cleaned.split(/\\s+/).filter(Boolean);
+      const words = cleaned.split(/\s+/).filter(Boolean);
       const excluded = /^(acil|vip|bayan|bay|erkek|kadin|personel|transfer|yolcu|musteri|sofor|surucu|arac|is|isimiz|gidis|donus|tek yon|gidiş dönüş|ucret|fiyat|not|detay|iletisim|telefon|whatsapp|bagaj|koltuk|km)$/;
       return cleaned.length >= 2 && cleaned.length <= 45 &&
         words.length >= 1 && words.length <= 5 &&
-        /^[\\p{L}][\\p{L}\\s.'’()-]*$/u.test(cleaned) &&
+        /^[\p{L}][\p{L}\s.'’()-]*$/u.test(cleaned) &&
         !excluded.test(normalized);
     };
-    const fareOnly = /^(?:₺\\s*)?\\d{2,6}(?:[.,]\\d+)?\\s*(?:tl|₺)?\\s*\\+*$/iu;
-    const separatorsOnly = /^[\\s━─═_*-]+$/u;
+    const fareOnly = /^(?:₺\s*)?\d{2,6}(?:[.,]\d+)?\s*(?:tl|₺)?\s*\+*$/iu;
+    const separatorsOnly = /^[\s━─═_*-]+$/u;
     for (let i = lines.length - 1; i >= 0; i--) {
       if (!fareOnly.test(lines[i].replace(/[*_~`]/g, '').trim())) continue;
       const beforeFare = lines.slice(0, i).filter(line => !separatorsOnly.test(line));
