@@ -525,8 +525,9 @@ function parseJob(text) {
 
   function splitRoute(value) {
     const cleaned = cleanValue(String(value || '')
-      .replace(/^(?:g[uü]zerg[aâ]h|rota|route|hat)\s*[:：=-]\s*/i, ''));
-    const parts = cleaned.split(/\s*(?:➡️?|➜|➝|→|➔|➤|➞|⟶|->|=>|>|–|—)\s*|\s+-\s+/u)
+      .replace(/^(?:g[uü]zerg[aâ]h|rota|route|hat|yolculuk)\s*[:：=-]\s*/i, ''));
+    // WhatsApp ads use arrows, slash, pipe, and hyphens both with and without spaces.
+    const parts = cleaned.split(/\s*(?:➡️?|➜|➝|→|➔|➤|➞|⟶|->|=>|>|–|—|\/|\|)\s*|\s*-\s*/u)
       .map(cleanValue).filter(Boolean);
     return parts.length >= 2 ? [parts[0], parts.slice(1).join(' → ')] : null;
   }
