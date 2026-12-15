@@ -514,7 +514,7 @@ function parseJob(text) {
   for (const originalLine of lines) {
     if (job.origin && job.destination) break;
     let line = originalLine
-      .replace(/[👉➡️➜➝→📍🚘🚗🟢🔴🟠🔵⚡💰🏁⭐🔥]/gu, ' ')
+      .replace(/[👉📍🚘🚗🟢🔴🟠🔵⚡💰🏁⭐🔥]/gu, ' ')
       .replace(/^\s*(?:guzergah|rota|route)\s*[:：-]\s*/i, '')
       .replace(/\s+/g, ' ')
       .trim();
