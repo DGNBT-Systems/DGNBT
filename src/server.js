@@ -535,7 +535,7 @@ function parseJob(text) {
 
   if (!job.price) {
     const labelledPrice = raw.match(/(?:ucret|fiyat|tutar|price)\s*[:：=-]?\s*(\d[\d.,]*(?:\s*\+)?\s*(?:tl|₺)?)/iu);
-    const fare = labelledPrice || raw.match(/\b(\d{3,6}(?:[.,]\d+)?\s*(?:tl|₺)?\s*\+*)\b/i);
+    const fare = labelledPrice || raw.match(/\b(\d{3,6}(?:[.,]\d+)?\s*(?:tl|₺)?\s*\+*)/i);
     if (fare) job.price = (labelledPrice ? fare[1] : fare[1]).trim();
   }
 
