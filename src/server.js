@@ -492,40 +492,74 @@ function parseJob(text) {
 
   const job = { raw };
   const cleanValue = value => String(value || '')
-    .replace(/^[\s📍🚘🚗➡️👉🟢🔴🟠🔵⚡💰🏁:*_-]+/u, '')
-    .replace(/[\s📍🚘🚗➡️👉🟢🔴🟠🔵⚡💰🏁:*_-]+$/u, '')
+    .replace(/^[\s*_\u007e\`|•·▪▫►▶➤📍🚘🚗➡️👉🟢🔴🟠🔵⚡💰🏁:*_-]+/u, '')
+    .replace(/[\s*_\u007e\`|•·▪▫►▶➤📍🚘🚗➡️👉🟢🔴🟠🔵⚡💰🏁:*_-]+$/u, '')
+    .replace(/\s+/g, ' ')
     .trim();
 
-  // Explicit field labels are the most reliable source, even when decorated with emojis.
-  for (const line of lines) {
-    const kv = line.match(/^\s*[^A-Za-zÇĞİÖŞÜçğıöşü0-9]*\s*([^:：=]+?)\s*[:：=]\s*(.+?)\s*$/u);
+  const setIfEmpty = (key, value) => {
+    const v = cleanValue(value);
+    if (v && !job[key]) job[key] = v;
+  };
+
+  // First read explicit "from / to" fields, regardless of emoji or Markdown decoration.
+  for (const originalLine of lines) {
+    const line = originalLine.replace(/[*_\u007e\`]/g, '').trim();
+    const kv = line.match(/^[^\p{L}\p{N}]*([\p{L}\p{N}][^:：=]{0,45}?)\s*[:：=]\s*(.+?)\s*$/u);
     if (!kv) continue;
     const key = normalizeText(kv[1]);
     const value = cleanValue(kv[2]);
-    if (/^(cikis|nereden|kalkis|alinacak yer|alis noktasi|baslangic|pickup)$/.test(key)) job.origin = value;
-    if (/^(varis|nereye|birakilacak yer|varis noktasi|hedef|destination|dropoff)$/.test(key)) job.destination = value;
-    if (/^(ucret|fiyat|tutar|price)$/.test(key)) job.price = value;
-    if (/^(km|mesafe|distance)$/.test(key)) job.distance = value;
-    if (/^(arac|arac tipi|vehicle)$/.test(key)) job.vehicle = value;
+    if (/^(cikis|nereden|kalkis|alis|alinacak yer|alis noktasi|baslangic|pickup|from)$/.test(key)) setIfEmpty('origin', value);
+    if (/^(varis|nereye|birakilis|birakilacak yer|varis noktasi|hedef|destination|dropoff|to|bitis)$/.test(key)) setIfEmpty('destination', value);
+    if (/^(guzergah|rota|route|hat|yolculuk)$/.test(key)) {
+      const routeParts = splitRoute(value);
+      if (routeParts) {
+        setIfEmpty('origin', routeParts[0]);
+        setIfEmpty('destination', routeParts[1]);
+      }
+    }
+    if (/^(ucret|fiyat|tutar|price)$/.test(key)) setIfEmpty('price', value);
+    if (/^(km|mesafe|distance)$/.test(key)) setIfEmpty('distance', value);
+    if (/^(arac|arac tipi|vehicle)$/.test(key)) setIfEmpty('vehicle', value);
   }
 
-  // Route and fare are often posted on separate lines or with decorative symbols.
-  const routeSeparators = /\s*(?:➡️?|➜|➝|→|->|=>|\/{1,2})\s*|\s+[-–—]\s+/u;
+  function splitRoute(value) {
+    const cleaned = cleanValue(String(value || '')
+      .replace(/^(?:g[uü]zerg[aâ]h|rota|route|hat)\s*[:：=-]\s*/i, ''));
+    const parts = cleaned.split(/\s*(?:➡️?|➜|➝|→|➔|➤|➞|⟶|->|=>|>|–|—)\s*|\s+-\s+/u)
+      .map(cleanValue).filter(Boolean);
+    return parts.length >= 2 ? [parts[0], parts.slice(1).join(' → ')] : null;
+  }
+
+  // Then inspect every line for a combined route. Strip formatting before testing,
+  // since WhatsApp bold/italic markers often wrap the entire route label.
   for (const originalLine of lines) {
     if (job.origin && job.destination) break;
     let line = originalLine
+      .replace(/[*_\u007e\`]/g, '')
       .replace(/[👉📍🚘🚗🟢🔴🟠🔵⚡💰🏁⭐🔥]/gu, ' ')
-      .replace(/^\s*(?:guzergah|rota|route)\s*[:：-]\s*/i, '')
+      .replace(/^[\s|•·▪▫►▶➤]+/u, '')
+      .replace(/^\s*(?:g[uü]zerg[aâ]h|rota|route|hat|yolculuk)\s*[:：=-]\s*/iu, '')
       .replace(/\s+/g, ' ')
       .trim();
-    if (!line || /^[\d\s.,+₺₺tlTL]+$/u.test(line)) continue;
-
-    // Remove a fare suffix before splitting the route.
+    if (!line || /^[\d\s.,+₺tlTL]+$/u.test(line)) continue;
     line = line.replace(/\s+\d[\d.,]*(?:\s*\+)?\s*(?:tl|₺)?\s*$/iu, '').trim();
-    const parts = line.split(routeSeparators).map(cleanValue).filter(Boolean);
-    if (parts.length >= 2) {
-      if (!job.origin) job.origin = parts[0];
-      if (!job.destination) job.destination = parts.slice(1).join(' / ');
+    const parts = splitRoute(line);
+    if (parts) {
+      setIfEmpty('origin', parts[0]);
+      setIfEmpty('destination', parts[1]);
+    }
+  }
+
+  // Recognize natural-language "X'dan Y'ye" / "X'den Y'ye" route descriptions.
+  if (!job.origin || !job.destination) {
+    for (const line of lines) {
+      const m = line.replace(/[*_\u007e\`]/g, '').match(/(?:^|\s)([\p{L}][\p{L}\s.'’-]{1,35}?)(?:['’](?:dan|den|tan|ten)|(?:dan|den|tan|ten))\s+([\p{L}][\p{L}\s.'’-]{1,35}?)(?:['’](?:ya|ye|a|e)|(?:ya|ye|a|e))(?:\s|$)/iu);
+      if (m) {
+        setIfEmpty('origin', m[1]);
+        setIfEmpty('destination', m[2]);
+        break;
+      }
     }
   }
 
@@ -536,7 +570,7 @@ function parseJob(text) {
   if (!job.price) {
     const labelledPrice = raw.match(/(?:ucret|fiyat|tutar|price)\s*[:：=-]?\s*(\d[\d.,]*(?:\s*\+)?\s*(?:tl|₺)?)/iu);
     const fare = labelledPrice || raw.match(/\b(\d{3,6}(?:[.,]\d+)?\s*(?:tl|₺)?\s*\+*)/i);
-    if (fare) job.price = (labelledPrice ? fare[1] : fare[1]).trim();
+    if (fare) job.price = fare[1].trim();
   }
 
   if (!job.origin && !job.destination && !job.price) {
