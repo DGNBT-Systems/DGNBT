@@ -486,34 +486,64 @@ function normalizeText(value='') {
   return String(value).toLocaleLowerCase('tr-TR').replaceAll('ı','i').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9\s]/g,' ').replace(/\s+/g,' ').trim();
 }
 function parseJob(text) {
-  const lines=String(text||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-  if(!lines.length) return null;
-  const job={raw:String(text)};
-  const first=lines[0].replace(/[👉➡️→]/gu,' ').trim();
-  let m=first.match(/^(.+?)\s*[-–—>\/]+\s*(.+?)\s+(\d[\d.,]*\s*\+*)$/u);
-  if(m){job.origin=m[1].trim();job.destination=m[2].trim();job.price=m[3].replace(/\s+/g,'');}
-  if(!job.origin){
-    m=first.match(/^(.+?)\s+(\d[\d.,]*(?:\s*\+\s*\d[\d.,]*)*\s*\+*)$/u);
-    if(m){const parts=m[1].split(/\s+/);if(parts.length>=2){job.origin=parts[0];job.destination=parts.slice(1).join(' ');job.price=m[2].replace(/\s+/g,'');}}
+  const raw = String(text || '');
+  const lines = raw.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  if (!lines.length) return null;
+
+  const job = { raw };
+  const cleanValue = value => String(value || '')
+    .replace(/^[\s📍🚘🚗➡️👉🟢🔴🟠🔵⚡💰🏁:*_-]+/u, '')
+    .replace(/[\s📍🚘🚗➡️👉🟢🔴🟠🔵⚡💰🏁:*_-]+$/u, '')
+    .trim();
+
+  // Explicit field labels are the most reliable source, even when decorated with emojis.
+  for (const line of lines) {
+    const kv = line.match(/^\s*[^A-Za-zÇĞİÖŞÜçğıöşü0-9]*\s*([^:：=]+?)\s*[:：=]\s*(.+?)\s*$/u);
+    if (!kv) continue;
+    const key = normalizeText(kv[1]);
+    const value = cleanValue(kv[2]);
+    if (/^(cikis|nereden|kalkis|alinacak yer|alis noktasi|baslangic|pickup)$/.test(key)) job.origin = value;
+    if (/^(varis|nereye|birakilacak yer|varis noktasi|hedef|destination|dropoff)$/.test(key)) job.destination = value;
+    if (/^(ucret|fiyat|tutar|price)$/.test(key)) job.price = value;
+    if (/^(km|mesafe|distance)$/.test(key)) job.distance = value;
+    if (/^(arac|arac tipi|vehicle)$/.test(key)) job.vehicle = value;
   }
-  for(const line of lines){
-    const kv=line.match(/^([^:=-]+)\s*[:=-]\s*(.+)$/);
-    if(!kv)continue;
-    const k=normalizeText(kv[1]),v=kv[2].trim();
-    if(['cikis','nereden'].includes(k))job.origin=v;
-    if(['varis','nereye'].includes(k))job.destination=v;
-    if(['ucret','fiyat'].includes(k))job.price=v;
-    if(['km','mesafe'].includes(k))job.distance=v;
-    if(['arac','arac tipi'].includes(k))job.vehicle=v;
+
+  // Route and fare are often posted on separate lines or with decorative symbols.
+  const routeSeparators = /\s*(?:➡️?|➜|➝|→|->|=>|\/{1,2})\s*|\s+[-–—]\s+/u;
+  for (const originalLine of lines) {
+    if (job.origin && job.destination) break;
+    let line = originalLine
+      .replace(/[👉➡️➜➝→📍🚘🚗🟢🔴🟠🔵⚡💰🏁⭐🔥]/gu, ' ')
+      .replace(/^\s*(?:guzergah|rota|route)\s*[:：-]\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!line || /^[\d\s.,+₺₺tlTL]+$/u.test(line)) continue;
+
+    // Remove a fare suffix before splitting the route.
+    line = line.replace(/\s+\d[\d.,]*(?:\s*\+)?\s*(?:tl|₺)?\s*$/iu, '').trim();
+    const parts = line.split(routeSeparators).map(cleanValue).filter(Boolean);
+    if (parts.length >= 2) {
+      if (!job.origin) job.origin = parts[0];
+      if (!job.destination) job.destination = parts.slice(1).join(' / ');
+    }
   }
-  const all=normalizeText(text);
-  const km=String(text).match(/\b\d+(?:[.,]\d+)?\s*km\b/i);if(km)job.distance=km[0];
-  if(!job.price){const p=String(text).match(/\b\d{3,}(?:[.,]\d+)?\s*(?:tl|₺)?\s*\+*/i);if(p)job.price=p[0].trim();}
-  if(!job.origin && !job.destination && !job.price){
-    const context=/\b(transfer|sofor|personel|havalimani|havaalani|airport|yolcu|musteri|arac lazim|is var|is aktarimi)\b/.test(all);
-    if(!context)return null;
+
+  const all = normalizeText(raw);
+  const km = raw.match(/\b\d+(?:[.,]\d+)?\s*km\b/i);
+  if (km) job.distance = km[0];
+
+  if (!job.price) {
+    const labelledPrice = raw.match(/(?:ucret|fiyat|tutar|price)\s*[:：=-]?\s*(\d[\d.,]*(?:\s*\+)?\s*(?:tl|₺)?)/iu);
+    const fare = labelledPrice || raw.match(/\b(\d{3,6}(?:[.,]\d+)?\s*(?:tl|₺)?\s*\+*)\b/i);
+    if (fare) job.price = (labelledPrice ? fare[1] : fare[1]).trim();
   }
-  job.createdAt=new Date().toISOString();
+
+  if (!job.origin && !job.destination && !job.price) {
+    const context = /\b(transfer|sofor|personel|havalimani|havaalani|airport|yolcu|musteri|arac lazim|is var|is aktarimi)\b/.test(all);
+    if (!context) return null;
+  }
+  job.createdAt = new Date().toISOString();
   return job;
 }
 function isJobPost(text) {
