@@ -593,7 +593,7 @@ function parseJob(text) {
   if (!job.origin || !job.destination) {
     for (const originalLine of lines) {
       let line = originalLine.replace(/[*_~\`]/g, ' ').replace(/\s+/g, ' ').trim();
-      line = line.replace(/\s+\d[\d.,]*(?:\s*\+)?\s*(?:tl|₺)?\s*$/iu, '').trim();
+      line = line.replace(/\s+\d[\d.,]*(?:\s*\+)?\s*(?:t+l+|₺)?\s*$/iu, '').trim();
       const m = line.match(/^(.+?)\s+([\p{L}]+?)(?:['’]?(?:dan|den|tan|ten))\s+(.+)$/iu);
       if (!m) continue;
       const origin = cleanValue(m[1] + ' ' + m[2]);
@@ -830,6 +830,16 @@ async function handleIncomingMessage(msg, sock, generation) {
     const digest = jobFingerprint(body);
     if (!db.jobs.some(j => j.digest === digest && Date.now()-new Date(j.forwardedAt||0).getTime()<6*60*60*1000)) {
       const parsed = parseJob(body) || {};
+      // Do not forward fare-only / source-name-only messages as job listings.
+      // A valid transfer announcement must have both ends of its route.
+      if (!parsed.origin || !parsed.destination) {
+        addActivity('İlan aktarılmadı: güzergâh eksik · ' + groupName);
+        console.log('DGNBT ROUTING SKIPPED: missing route', {
+          group: groupName, preview: body.slice(0,180),
+          origin: parsed.origin || '', destination: parsed.destination || ''
+        });
+        return;
+      }
       const clean = cleanJobText(body);
       const route = parsed.origin || parsed.destination
         ? (parsed.origin || 'Belirtilmedi') + ' ➜ ' + (parsed.destination || 'Belirtilmedi')
