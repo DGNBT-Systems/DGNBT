@@ -552,6 +552,41 @@ function parseJob(text) {
     }
   }
 
+  // Some source groups post the route as two separate location lines followed by a bare fare:
+  // BAĞCILAR GÖZTEPE
+  // ŞİŞLİ
+  // 800
+  // Treat this as a route only when the two lines immediately before a standalone fare
+  // both look like place names; do not guess from arbitrary prose.
+  if (!job.origin || !job.destination) {
+    const isPlaceLine = value => {
+      const cleaned = cleanValue(String(value || '')
+        .replace(/[📍🚘🚗👉➡️➜⭐🔥⚡💰🏁]/gu, ' ')
+        .replace(/[*_~`]/g, ' '));
+      const normalized = normalizeText(cleaned);
+      const words = cleaned.split(/\\s+/).filter(Boolean);
+      const excluded = /^(acil|vip|bayan|bay|erkek|kadin|personel|transfer|yolcu|musteri|sofor|surucu|arac|is|isimiz|gidis|donus|tek yon|gidiş dönüş|ucret|fiyat|not|detay|iletisim|telefon|whatsapp|bagaj|koltuk|km)$/;
+      return cleaned.length >= 2 && cleaned.length <= 45 &&
+        words.length >= 1 && words.length <= 5 &&
+        /^[\\p{L}][\\p{L}\\s.'’()-]*$/u.test(cleaned) &&
+        !excluded.test(normalized);
+    };
+    const fareOnly = /^(?:₺\\s*)?\\d{2,6}(?:[.,]\\d+)?\\s*(?:tl|₺)?\\s*\\+*$/iu;
+    const separatorsOnly = /^[\\s━─═_*-]+$/u;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!fareOnly.test(lines[i].replace(/[*_~`]/g, '').trim())) continue;
+      const beforeFare = lines.slice(0, i).filter(line => !separatorsOnly.test(line));
+      if (beforeFare.length < 2) continue;
+      const from = beforeFare[beforeFare.length - 2];
+      const to = beforeFare[beforeFare.length - 1];
+      if (isPlaceLine(from) && isPlaceLine(to)) {
+        setIfEmpty('origin', from);
+        setIfEmpty('destination', to);
+        break;
+      }
+    }
+  }
+
   // Recognize natural-language "X'dan Y'ye" / "X'den Y'ye" route descriptions.
   if (!job.origin || !job.destination) {
     for (const line of lines) {
