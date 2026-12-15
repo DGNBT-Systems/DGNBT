@@ -744,6 +744,8 @@ async function handleIncomingMessage(msg, sock, generation) {
       const route = parsed.origin || parsed.destination
         ? (parsed.origin || 'Belirtilmedi') + ' ➜ ' + (parsed.destination || 'Belirtilmedi')
         : '';
+      // Include the complete privacy-cleaned source announcement after the parsed summary.
+      // This prevents unparsed route, vehicle, passenger and trip notes from being discarded.
       const formatted = [
         '📡 *DGNBT | CANLI İŞ AKIŞI*',
         '━━━━━━━━━━━━━━━━━━',
@@ -753,8 +755,11 @@ async function handleIncomingMessage(msg, sock, generation) {
         parsed.vehicle ? '🚗 ' + parsed.vehicle : '',
         '📥 Kaynak: ' + groupName,
         '━━━━━━━━━━━━━━━━━━',
+        '*İLAN DETAYLARI*',
+        clean || 'Kaynak ilan metni boş.',
+        '━━━━━━━━━━━━━━━━━━',
         '⚡ *DGNBT | AKILLI TRANSFER AĞI*'
-      ].filter(Boolean).join('\n');
+      ].filter(Boolean).join('\\n');
       try {
         const sent = await sock.sendMessage(db.routing.targetGroupId, { text:formatted });
         const job = {
