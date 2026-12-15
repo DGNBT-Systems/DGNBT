@@ -759,7 +759,7 @@ async function handleIncomingMessage(msg, sock, generation) {
         clean || 'Kaynak ilan metni boş.',
         '━━━━━━━━━━━━━━━━━━',
         '⚡ *DGNBT | AKILLI TRANSFER AĞI*'
-      ].filter(Boolean).join('\\n');
+      ].filter(Boolean).join('\n');
       try {
         const sent = await sock.sendMessage(db.routing.targetGroupId, { text:formatted });
         const job = {
