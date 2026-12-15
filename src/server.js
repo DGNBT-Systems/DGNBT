@@ -544,7 +544,7 @@ function parseJob(text) {
       .replace(/\s+/g, ' ')
       .trim();
     if (!line || /^[\d\s.,+₺tlTL]+$/u.test(line)) continue;
-    line = line.replace(/\s+\d[\d.,]*(?:\s*\+)?\s*(?:tl|₺)?\s*$/iu, '').trim();
+    line = line.replace(/\s+\d[\d.,]*(?:\s*\+)?\s*(?:t+l+|₺)?\s*$/iu, '').trim();
     const parts = splitRoute(line);
     if (parts) {
       setIfEmpty('origin', parts[0]);
