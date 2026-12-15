@@ -587,6 +587,26 @@ function parseJob(text) {
     }
   }
 
+  // Also recognize compact source-group routes where the origin suffix is attached
+  // to the final origin word and the destination has no directional suffix:
+  // "ESENYURT KIRACTAN ESENYURT MEHTERÇEŞME 350 TL".
+  if (!job.origin || !job.destination) {
+    for (const originalLine of lines) {
+      let line = originalLine.replace(/[*_~\`]/g, ' ').replace(/\s+/g, ' ').trim();
+      line = line.replace(/\s+\d[\d.,]*(?:\s*\+)?\s*(?:tl|₺)?\s*$/iu, '').trim();
+      const m = line.match(/^(.+?)\s+([\p{L}]+?)(?:['’]?(?:dan|den|tan|ten))\s+(.+)$/iu);
+      if (!m) continue;
+      const origin = cleanValue(m[1] + ' ' + m[2]);
+      const destination = cleanValue(m[3]);
+      const words = (origin + ' ' + destination).split(/\s+/).filter(Boolean);
+      if (words.length >= 3 && origin.length >= 3 && destination.length >= 3) {
+        setIfEmpty('origin', origin);
+        setIfEmpty('destination', destination);
+        break;
+      }
+    }
+  }
+
   // Recognize natural-language "X'dan Y'ye" / "X'den Y'ye" route descriptions.
   if (!job.origin || !job.destination) {
     for (const line of lines) {
